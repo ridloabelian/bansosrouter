@@ -4,11 +4,14 @@ on:
   push:
     branches:
       - main
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
   deploy:
-    name: Typecheck, Build & Deploy Worker
+    name: Typecheck, Test, Build & Deploy Worker
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -30,11 +33,16 @@ jobs:
       - name: Strict Typecheck (zero any)
         run: npm run typecheck
 
+      - name: Run Automated Tests (Vitest)
+        run: npm test
+
       - name: Build React 19 + TailwindCSS Dashboard SPA
         run: npm run build
 
       - name: Apply Remote D1 Database Migrations
-        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && env.CF_TOKEN != '' }}
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -42,7 +50,9 @@ jobs:
           command: d1 migrations apply bansosrouter-db --remote
 
       - name: Deploy BansosRouter to Cloudflare Workers
-        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && env.CF_TOKEN != '' }}
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
