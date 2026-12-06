@@ -88,11 +88,11 @@ interface UsageLogItem {
 
 type CreditCardPolicy = 'no_cc' | 'phone_only' | 'oauth_free' | 'free_credits' | 'zero_key';
 type BansosCategory =
-  | 'official-free-api'
-  | 'free-credits-bansos'
-  | 'oauth-cli-free'
-  | 'zero-key-community'
-  | 'indo-local';
+  | 'permanent_free'
+  | 'oauth_cli'
+  | 'bansos_credits'
+  | 'zero_key'
+  | 'lokal_asean';
 
 interface FreeTierItem {
   id: string;
@@ -118,10 +118,48 @@ interface FreeTierItem {
 
 interface BansosWatchlistItem {
   providerName: string;
-  status: 'no_longer_free' | 'credit_card_trap' | 'trial_expired';
+  status: 'paid_only' | 'cc_required' | 'trial_expired';
+  statusLabel: string;
   reason: string;
-  freeAlternativeInBansosRouter: string;
-  sourceRef: string;
+  freeAlternative: string;
+  recommendedBansosModels: string[];
+}
+
+interface AliasItem {
+  id: string;
+  sourceModel: string;
+  targetModel: string;
+  targetProvider: string | null;
+  description: string;
+  isActive: number | boolean;
+  createdAt: number;
+}
+
+interface WebhookItem {
+  id: string;
+  name: string;
+  type: string;
+  targetUrl: string;
+  eventsJson: string;
+  isActive: number | boolean;
+  lastTriggeredAt: number | null;
+  lastStatus: number | null;
+}
+
+interface SdkPersonaPoolItem {
+  slot: number;
+  label: string;
+  userAgent: string;
+  headers: Record<string, string>;
+}
+
+interface ConnectionTestResult {
+  ok: boolean;
+  mode: string;
+  statusCode: number;
+  latencyMs: number;
+  model?: string;
+  message: string;
 }
 
 interface OAuthProviderItem {
@@ -171,6 +209,10 @@ interface OverviewResponse {
   combos: ComboItem[];
   apiKeys: ApiKeyItem[];
   recentLogs: UsageLogItem[];
+  aliases?: AliasItem[];
+  webhooks?: WebhookItem[];
+  settings?: Record<string, unknown>;
+  sdkPersonaPool?: SdkPersonaPoolItem[];
   resilience: {
     circuits: Array<{ provider: string; state: string; failures: number; lastError: string | null }>;
     cooldowns: Array<{ connectionId: string; untilMs: number; reason: string }>;
@@ -208,6 +250,51 @@ const SDK_PERSONA_LIST = [
   { slot: 14, label: 'vercel-ai/4.1.61', ua: 'ai-sdk/4.1.61 runtime/node', runtime: 'node/v22.11.0', arch: 'x64', os: 'Linux' },
   { slot: 15, label: 'langchain-py/0.3.21', ua: 'langchain/0.3.21 openai-python/1.66.3', runtime: 'python/3.11.11', arch: 'x64', os: 'Windows' },
 ];
+
+const TRANSLATOR_PRESETS: Record<
+  'openai-chat' | 'openai-responses' | 'anthropic-messages' | 'gemini',
+  string
+> = {
+  'openai-chat': JSON.stringify(
+    {
+      model: 'bansos/coding',
+      stream: false,
+      messages: [
+        { role: 'system', content: 'You are a helpful coding assistant.' },
+        { role: 'user', content: 'Write a TypeScript debounce function.' },
+      ],
+    },
+    null,
+    2
+  ),
+  'openai-responses': JSON.stringify(
+    {
+      model: 'bansos/coding',
+      instructions: 'Be concise.',
+      input: 'Explain WebCrypto AES-256-GCM in 2 sentences.',
+    },
+    null,
+    2
+  ),
+  'anthropic-messages': JSON.stringify(
+    {
+      model: 'claude-sonnet-4-6',
+      max_tokens: 1024,
+      system: 'You are an edge architect.',
+      messages: [{ role: 'user', content: 'Design a zero-cost AI router.' }],
+    },
+    null,
+    2
+  ),
+  gemini: JSON.stringify(
+    {
+      systemInstruction: { parts: [{ text: 'Answer in Indonesian.' }] },
+      contents: [{ role: 'user', parts: [{ text: 'Apa itu Cloudflare Workers?' }] }],
+    },
+    null,
+    2
+  ),
+};
 
 export function App(): React.ReactElement {
   const [adminToken, setAdminToken] = useState<string>(
@@ -344,6 +431,44 @@ export function App(): React.ReactElement {
   const [pgHeaders, setPgHeaders] = useState<Record<string, string>>({});
   const [pgRunning, setPgRunning] = useState<boolean>(false);
 
+  // Live Connection Tests & SDK Persona rotation state
+  const [connTestResults, setConnTestResults] = useState<Record<string, ConnectionTestResult>>({});
+  const [testingConnId, setTestingConnId] = useState<string | null>(null);
+  const [updatingPersonaConnId, setUpdatingPersonaConnId] = useState<string | null>(null);
+
+  // Interactive Translator Inspector state
+  const [trInbound, setTrInbound] = useState<
+    'openai-chat' | 'openai-responses' | 'anthropic-messages' | 'gemini'
+  >('openai-chat');
+  const [trUpstream, setTrUpstream] = useState<'openai-chat' | 'anthropic-messages' | 'gemini'>(
+    'anthropic-messages'
+  );
+  const [trModel, setTrModel] = useState<string>('claude-sonnet-4-6');
+  const [trInput, setTrInput] = useState<string>(() => TRANSLATOR_PRESETS['openai-chat']);
+  const [trResult, setTrResult] = useState<{
+    targetModel: string;
+    canonical: unknown;
+    upstreamPayload: unknown;
+  } | null>(null);
+  const [trError, setTrError] = useState<string | null>(null);
+  const [trRunning, setTrRunning] = useState<boolean>(false);
+
+  // Settings, Aliases, Webhooks & Cron Maintenance state
+  const [settingStrategy, setSettingStrategy] = useState<string>('thrifty');
+  const [settingCompression, setSettingCompression] = useState<string>('balanced');
+  const [settingSanitize, setSettingSanitize] = useState<boolean>(true);
+  const [settingsSaving, setSettingsSaving] = useState<boolean>(false);
+  const [aliasSource, setAliasSource] = useState<string>('');
+  const [aliasTarget, setAliasTarget] = useState<string>('bansos/coding');
+  const [aliasProvider, setAliasProvider] = useState<string>('');
+  const [aliasDesc, setAliasDesc] = useState<string>('');
+  const [whName, setWhName] = useState<string>('');
+  const [whType, setWhType] = useState<string>('discord');
+  const [whTargetUrl, setWhTargetUrl] = useState<string>('');
+  const [whSecret, setWhSecret] = useState<string>('');
+  const [cronRunning, setCronRunning] = useState<boolean>(false);
+  const [cronResultMsg, setCronResultMsg] = useState<string | null>(null);
+
   const showNotice = (msg: string): void => {
     setToast(msg);
     window.setTimeout(() => setToast(null), 4000);
@@ -371,6 +496,20 @@ export function App(): React.ReactElement {
         const json = (await res.json()) as OverviewResponse;
         setData(json);
         setIsAuthenticated(true);
+        if (json.settings) {
+          if (typeof json.settings.default_routing_strategy === 'string') {
+            setSettingStrategy(json.settings.default_routing_strategy);
+          }
+          if (typeof json.settings.default_compression_profile === 'string') {
+            setSettingCompression(json.settings.default_compression_profile);
+          }
+          if (typeof json.settings.auto_sanitize_output === 'boolean') {
+            setSettingSanitize(json.settings.auto_sanitize_output);
+          }
+          if (typeof json.settings.require_api_key === 'boolean') {
+            setRequireApiKey(json.settings.require_api_key);
+          }
+        }
         if (json.catalogs.freeTiers?.length) {
           setSelectedFreeTiers((prev) => {
             if (Object.keys(prev).length > 0) return prev;
@@ -531,11 +670,14 @@ export function App(): React.ReactElement {
         `Connected ${regItem?.name ?? connProvider} with SDK Persona #${(json.sdkPersonaSlot ?? 0) + 1} (${json.sdkPersona ?? 'isolated'})!`
       );
       await fetchOverview();
+    } else {
+      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+      showNotice(errJson.error ?? `Failed to add connection (HTTP ${res.status})`);
     }
   };
 
   const handleToggleConnectionStatus = async (conn: ConnectionItem): Promise<void> => {
-    const nextStatus = conn.status === 'active' ? 'paused' : 'active';
+    const nextStatus = conn.status === 'active' ? 'disabled' : 'active';
     await fetch(`/api/admin/connections/${encodeURIComponent(conn.id)}`, {
       method: 'PATCH',
       headers: {
@@ -546,6 +688,77 @@ export function App(): React.ReactElement {
     });
     showNotice(`${conn.name} is now ${nextStatus}`);
     await fetchOverview();
+  };
+
+  const handleTestSingleConnection = async (connId: string): Promise<ConnectionTestResult | null> => {
+    setTestingConnId(connId);
+    try {
+      const res = await fetch(`/api/admin/connections/${encodeURIComponent(connId)}/test`, {
+        method: 'POST',
+        headers: { 'x-admin-token': adminToken },
+      });
+      const json = (await res.json()) as ConnectionTestResult;
+      setConnTestResults((prev) => ({ ...prev, [connId]: json }));
+      showNotice(json.ok ? `Probe OK (${json.latencyMs}ms): ${json.message}` : `Probe failed: ${json.message}`);
+      await fetchOverview();
+      return json;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Probe error';
+      showNotice(`Probe error: ${msg}`);
+      return null;
+    } finally {
+      setTestingConnId(null);
+    }
+  };
+
+  const handleTestConnectionsBatch = async (
+    connsToTest: ConnectionItem[],
+    groupKey: string
+  ): Promise<void> => {
+    if (connsToTest.length === 0) {
+      showNotice('No active connections in this group yet.');
+      return;
+    }
+    setTestingProviderGroup(groupKey);
+    let okCount = 0;
+    try {
+      for (const conn of connsToTest) {
+        const res = await fetch(`/api/admin/connections/${encodeURIComponent(conn.id)}/test`, {
+          method: 'POST',
+          headers: { 'x-admin-token': adminToken },
+        });
+        const json = (await res.json()) as ConnectionTestResult;
+        setConnTestResults((prev) => ({ ...prev, [conn.id]: json }));
+        if (json.ok) okCount += 1;
+      }
+      showNotice(`Tested ${connsToTest.length} connections: ${okCount}/${connsToTest.length} healthy.`);
+      await fetchOverview();
+    } finally {
+      setTestingProviderGroup(null);
+    }
+  };
+
+  const handleUpdateConnectionPersona = async (connId: string, nextSlot: number): Promise<void> => {
+    setUpdatingPersonaConnId(connId);
+    try {
+      const res = await fetch(`/api/admin/connections/${encodeURIComponent(connId)}`, {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          'x-admin-token': adminToken,
+        },
+        body: JSON.stringify({ personaSlot: nextSlot }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { sdkPersona?: string; sdkPersonaSlot?: number };
+        showNotice(
+          `SDK Persona updated to Slot #${(json.sdkPersonaSlot ?? nextSlot) + 1} (${json.sdkPersona ?? ''})`
+        );
+        await fetchOverview();
+      }
+    } finally {
+      setUpdatingPersonaConnId(null);
+    }
   };
 
   const handleDeleteConnection = async (conn: ConnectionItem): Promise<void> => {
@@ -808,11 +1021,13 @@ export function App(): React.ReactElement {
         'x-bansosrouter-provider',
         'x-bansosrouter-model',
         'x-bansosrouter-strategy',
+        'x-bansosrouter-account-persona',
         'x-bansosrouter-cost-idr',
         'x-bansosrouter-cost-usd',
         'x-bansosrouter-latency-ms',
         'x-bansosrouter-tokens-saved',
-        'x-bansosrouter-sdk-persona',
+        'x-bansosrouter-compression-layers',
+        'x-bansosrouter-cache',
       ].forEach((h) => {
         const val = res.headers.get(h);
         if (val) headersExtracted[h] = val;
@@ -829,12 +1044,197 @@ export function App(): React.ReactElement {
     }
   };
 
+  const handleInspectTranslator = async (): Promise<void> => {
+    setTrRunning(true);
+    setTrError(null);
+    try {
+      const parsedPayload = JSON.parse(trInput) as Record<string, unknown>;
+      const res = await fetch('/api/admin/translator/inspect', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-admin-token': adminToken,
+        },
+        body: JSON.stringify({
+          inboundProtocol: trInbound,
+          upstreamProtocol: trUpstream,
+          model: trModel.trim() || undefined,
+          payload: parsedPayload,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        targetModel?: string;
+        canonical?: unknown;
+        upstreamPayload?: unknown;
+        error?: string;
+      };
+      if (!res.ok || !json.ok) {
+        setTrError(json.error ?? `Inspector error HTTP ${res.status}`);
+      } else {
+        setTrResult({
+          targetModel: json.targetModel ?? trModel,
+          canonical: json.canonical,
+          upstreamPayload: json.upstreamPayload,
+        });
+      }
+    } catch (err) {
+      setTrError(err instanceof Error ? err.message : 'Invalid JSON payload');
+    } finally {
+      setTrRunning(false);
+    }
+  };
+
+  const handleSaveSettings = async (overrideRequireKey?: boolean): Promise<void> => {
+    setSettingsSaving(true);
+    try {
+      const res = await fetch('/api/admin/settings', {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          'x-admin-token': adminToken,
+        },
+        body: JSON.stringify({
+          default_routing_strategy: settingStrategy,
+          default_compression_profile: settingCompression,
+          auto_sanitize_output: settingSanitize,
+          require_api_key: overrideRequireKey ?? requireApiKey,
+        }),
+      });
+      if (res.ok) {
+        showNotice('Gateway settings saved ($0 / Rp 0 Lock active)!');
+        await fetchOverview();
+      } else {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        showNotice(err.error ?? 'Failed to save settings');
+      }
+    } finally {
+      setSettingsSaving(false);
+    }
+  };
+
+  const handleCreateAlias = async (e: React.FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!aliasSource.trim() || !aliasTarget.trim()) return;
+    const res = await fetch('/api/admin/aliases', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-admin-token': adminToken,
+      },
+      body: JSON.stringify({
+        sourceModel: aliasSource.trim(),
+        targetModel: aliasTarget.trim(),
+        targetProvider: aliasProvider.trim() || undefined,
+        description: aliasDesc.trim(),
+      }),
+    });
+    if (res.ok) {
+      setAliasSource('');
+      setAliasDesc('');
+      showNotice(`Alias "${aliasSource.trim()}" -> "${aliasTarget.trim()}" saved!`);
+      await fetchOverview();
+    }
+  };
+
+  const handleDeleteAlias = async (aliasId: string): Promise<void> => {
+    await fetch(`/api/admin/aliases/${encodeURIComponent(aliasId)}`, {
+      method: 'DELETE',
+      headers: { 'x-admin-token': adminToken },
+    });
+    showNotice('Model alias deleted');
+    await fetchOverview();
+  };
+
+  const handleCreateWebhook = async (e: React.FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!whName.trim() || !whTargetUrl.trim()) return;
+    const res = await fetch('/api/admin/webhooks', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-admin-token': adminToken,
+      },
+      body: JSON.stringify({
+        name: whName.trim(),
+        type: whType,
+        targetUrl: whTargetUrl.trim(),
+        secretHeader: whSecret.trim() || undefined,
+      }),
+    });
+    if (res.ok) {
+      setWhName('');
+      setWhTargetUrl('');
+      setWhSecret('');
+      showNotice('Outbound webhook added!');
+      await fetchOverview();
+    }
+  };
+
+  const handleTestWebhooks = async (): Promise<void> => {
+    const res = await fetch('/api/admin/webhooks/test', {
+      method: 'POST',
+      headers: { 'x-admin-token': adminToken },
+    });
+    if (res.ok) {
+      showNotice('Test webhook ping dispatched!');
+      await fetchOverview();
+    }
+  };
+
+  const handleDeleteWebhook = async (whId: string): Promise<void> => {
+    await fetch(`/api/admin/webhooks/${encodeURIComponent(whId)}`, {
+      method: 'DELETE',
+      headers: { 'x-admin-token': adminToken },
+    });
+    showNotice('Webhook removed');
+    await fetchOverview();
+  };
+
+  const handleRunCronNow = async (): Promise<void> => {
+    setCronRunning(true);
+    try {
+      const res = await fetch('/api/admin/cron/run', {
+        method: 'POST',
+        headers: { 'x-admin-token': adminToken },
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          refreshed?: number;
+          windowsReset?: number;
+          prunedLogs?: number;
+        };
+        const msg = `Cron complete: refreshed=${json.refreshed ?? 0}, windowsReset=${json.windowsReset ?? 0}, prunedLogs=${json.prunedLogs ?? 0}`;
+        setCronResultMsg(msg);
+        showNotice(msg);
+        await fetchOverview();
+      }
+    } finally {
+      setCronRunning(false);
+    }
+  };
+
   // Derived data
   const providerRegistry = data?.catalogs.providerRegistry ?? [];
   const connections = data?.connections ?? [];
   const combos = data?.combos ?? [];
   const apiKeys = data?.apiKeys ?? [];
   const recentLogs = data?.recentLogs ?? [];
+  const aliases = data?.aliases ?? [];
+  const webhooksList = data?.webhooks ?? [];
+  const sdkPersonaPool: SdkPersonaPoolItem[] =
+    data?.sdkPersonaPool && data.sdkPersonaPool.length > 0
+      ? data.sdkPersonaPool
+      : SDK_PERSONA_LIST.map((p) => ({
+          slot: p.slot,
+          label: p.label,
+          userAgent: p.ua,
+          headers: {
+            'user-agent': p.ua,
+            'x-stainless-os': p.os,
+            'x-stainless-arch': p.arch,
+          },
+        }));
   const freeTiers = data?.catalogs.freeTiers ?? [];
   const bansosWatchlist = data?.catalogs.bansosWatchlist ?? [];
 
@@ -850,14 +1250,13 @@ export function App(): React.ReactElement {
 
   const oauthProvidersList = filteredProviders.filter((p) => p.category === 'oauth');
   const freeProvidersList = filteredProviders.filter(
-    (p) => p.category === 'free' || p.category === 'zero-key' || p.category === 'local'
+    (p) => p.category === 'noauth' || p.category === 'remote_local'
   );
   const apikeyProvidersList = filteredProviders.filter(
     (p) =>
       p.category !== 'oauth' &&
-      p.category !== 'free' &&
-      p.category !== 'zero-key' &&
-      p.category !== 'local'
+      p.category !== 'noauth' &&
+      p.category !== 'remote_local'
   );
 
   const selectedProviderObj = selectedProviderId
@@ -883,7 +1282,7 @@ export function App(): React.ReactElement {
     const matchesPolicy =
       bansosPolicyFilter === 'all' ||
       (bansosPolicyFilter === 'indo-local'
-        ? ft.bansosCategory === 'indo-local'
+        ? ft.bansosCategory === 'lokal_asean'
         : ft.creditCardPolicy === bansosPolicyFilter);
     const matchesQuery =
       !qLower ||
@@ -1194,7 +1593,10 @@ export function App(): React.ReactElement {
                         <Toggle
                           size="sm"
                           checked={requireApiKey}
-                          onChange={setRequireApiKey}
+                          onChange={(val) => {
+                            setRequireApiKey(val);
+                            void handleSaveSettings(val);
+                          }}
                         />
                         <span className="text-xs text-text-muted">Require API key</span>
                       </div>
@@ -1376,13 +1778,14 @@ export function App(): React.ReactElement {
                         variant="outline"
                         icon="vital_signs"
                         loading={testingProviderGroup === 'oauth'}
-                        onClick={() => {
-                          setTestingProviderGroup('oauth');
-                          window.setTimeout(() => {
-                            setTestingProviderGroup(null);
-                            showNotice('All OAuth provider connections verified healthy!');
-                          }, 600);
-                        }}
+                        onClick={() =>
+                          void handleTestConnectionsBatch(
+                            connections.filter((c) =>
+                              oauthProvidersList.some((p) => p.id === c.provider)
+                            ),
+                            'oauth'
+                          )
+                        }
                       >
                         Test All
                       </Button>
@@ -1409,13 +1812,14 @@ export function App(): React.ReactElement {
                       variant="outline"
                       icon="vital_signs"
                       loading={testingProviderGroup === 'free'}
-                      onClick={() => {
-                        setTestingProviderGroup('free');
-                        window.setTimeout(() => {
-                          setTestingProviderGroup(null);
-                          showNotice('All Free Tier & Zero-Key providers verified healthy!');
-                        }, 600);
-                      }}
+                      onClick={() =>
+                        void handleTestConnectionsBatch(
+                          connections.filter((c) =>
+                            freeProvidersList.some((p) => p.id === c.provider)
+                          ),
+                          'free'
+                        )
+                      }
                     >
                       Test All
                     </Button>
@@ -1436,13 +1840,14 @@ export function App(): React.ReactElement {
                       variant="outline"
                       icon="vital_signs"
                       loading={testingProviderGroup === 'apikey'}
-                      onClick={() => {
-                        setTestingProviderGroup('apikey');
-                        window.setTimeout(() => {
-                          setTestingProviderGroup(null);
-                          showNotice('All API Key connections verified healthy!');
-                        }, 600);
-                      }}
+                      onClick={() =>
+                        void handleTestConnectionsBatch(
+                          connections.filter((c) =>
+                            apikeyProvidersList.some((p) => p.id === c.provider)
+                          ),
+                          'apikey'
+                        )
+                      }
                     >
                       Test All
                     </Button>
@@ -1545,9 +1950,11 @@ export function App(): React.ReactElement {
                         size="sm"
                         variant="secondary"
                         icon="vital_signs"
+                        loading={testingProviderGroup === `detail:${selectedProviderObj.id}`}
                         onClick={() =>
-                          showNotice(
-                            `All ${selectedProviderObj.name} connections tested OK (Rp 0)!`
+                          void handleTestConnectionsBatch(
+                            connections.filter((c) => c.provider === selectedProviderObj.id),
+                            `detail:${selectedProviderObj.id}`
                           )
                         }
                       >
@@ -1587,61 +1994,86 @@ export function App(): React.ReactElement {
                     }
                     return (
                       <div className="flex flex-col divide-y divide-border/60">
-                        {provConns.map((conn) => (
-                          <div
-                            key={conn.id}
-                            className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                          >
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className="font-semibold text-sm text-text-main">
-                                  {conn.name}
-                                </span>
-                                <Badge
-                                  variant={conn.status === 'active' ? 'success' : 'warning'}
-                                  size="sm"
-                                  dot
-                                >
-                                  {conn.status}
-                                </Badge>
-                                <Badge variant="primary" size="sm" icon="fingerprint">
-                                  Persona #{(conn.sdkPersonaSlot ?? 0) + 1}:{' '}
-                                  {conn.sdkPersona ?? 'claude-cli/2.1.81'}
-                                </Badge>
-                                <span className="text-xs font-mono text-text-muted">
-                                  Priority #{conn.priority}
-                                </span>
-                              </div>
-                              <div className="text-xs text-text-muted mt-1 flex items-center gap-4 flex-wrap">
-                                <span>
-                                  Daily:{' '}
-                                  {(conn.tokensUsedToday / 1000).toFixed(1)}K /{' '}
-                                  {(conn.dailyTokenLimit / 1000).toFixed(0)}K tok
-                                </span>
-                                <span>Latency: {conn.avgLatencyMs}ms</span>
-                                {conn.baseUrl && (
-                                  <span className="font-mono text-primary">
-                                    Proxy: {conn.baseUrl}
+                        {provConns.map((conn) => {
+                          const testResult = connTestResults[conn.id];
+                          return (
+                            <div
+                              key={conn.id}
+                              className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="font-semibold text-sm text-text-main">
+                                    {conn.name}
                                   </span>
+                                  <Badge
+                                    variant={conn.status === 'active' ? 'success' : 'warning'}
+                                    size="sm"
+                                    dot
+                                  >
+                                    {conn.status}
+                                  </Badge>
+                                  <Badge variant="primary" size="sm" icon="fingerprint">
+                                    Persona #{(conn.sdkPersonaSlot ?? 0) + 1}:{' '}
+                                    {conn.sdkPersona ?? 'OpenAI/Python'}
+                                  </Badge>
+                                  {testResult && (
+                                    <Badge
+                                      variant={testResult.ok ? 'success' : 'error'}
+                                      size="sm"
+                                    >
+                                      {testResult.ok
+                                        ? `OK ${testResult.statusCode} • ${testResult.latencyMs}ms (${testResult.mode})`
+                                        : `FAIL ${testResult.statusCode}`}
+                                    </Badge>
+                                  )}
+                                  <span className="text-xs font-mono text-text-muted">
+                                    Priority #{conn.priority}
+                                  </span>
+                                </div>
+                                <div className="text-xs text-text-muted mt-1 flex items-center gap-4 flex-wrap">
+                                  <span>
+                                    Daily:{' '}
+                                    {(conn.tokensUsedToday / 1000).toFixed(1)}K /{' '}
+                                    {(conn.dailyTokenLimit / 1000).toFixed(0)}K tok
+                                  </span>
+                                  <span>Latency: {Math.round(conn.avgLatencyMs)}ms</span>
+                                  {conn.baseUrl && (
+                                    <span className="font-mono text-primary">
+                                      Proxy: {conn.baseUrl}
+                                    </span>
+                                  )}
+                                </div>
+                                {testResult && !testResult.ok && (
+                                  <p className="text-xs text-red-400 mt-1">{testResult.message}</p>
                                 )}
                               </div>
-                            </div>
 
-                            <div className="flex items-center gap-3 shrink-0">
-                              <Toggle
-                                size="sm"
-                                checked={conn.status === 'active'}
-                                onChange={() => void handleToggleConnectionStatus(conn)}
-                              />
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                icon="delete"
-                                onClick={() => void handleDeleteConnection(conn)}
-                              />
+                              <div className="flex items-center gap-2 shrink-0">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  icon="vital_signs"
+                                  loading={testingConnId === conn.id}
+                                  onClick={() => void handleTestSingleConnection(conn.id)}
+                                >
+                                  Test
+                                </Button>
+                                <Toggle
+                                  size="sm"
+                                  checked={conn.status === 'active'}
+                                  onChange={() => void handleToggleConnectionStatus(conn)}
+                                />
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  icon="delete"
+                                  onClick={() => void handleDeleteConnection(conn)}
+                                />
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     );
                   })()}
@@ -1865,20 +2297,33 @@ export function App(): React.ReactElement {
                       {bansosWatchlist.map((w) => (
                         <div
                           key={w.providerName}
-                          className="p-3.5 rounded-lg bg-red-500/5 border border-red-500/20 flex flex-col gap-1"
+                          className="p-3.5 rounded-lg bg-red-500/5 border border-red-500/20 flex flex-col gap-1.5"
                         >
-                          <div className="flex items-center justify-between">
+                          <div className="flex items-center justify-between gap-2">
                             <span className="font-semibold text-sm text-red-500">
                               {w.providerName}
                             </span>
                             <Badge variant="error" size="sm">
-                              {w.status}
+                              {w.statusLabel || w.status}
                             </Badge>
                           </div>
                           <p className="text-xs text-text-muted">{w.reason}</p>
-                          <p className="text-xs text-emerald-500 font-medium mt-1">
-                            ✓ Alternatif Gratis: {w.freeAlternativeInBansosRouter}
+                          <p className="text-xs text-emerald-500 font-medium mt-0.5">
+                            ✓ Alternatif Gratis: {w.freeAlternative}
                           </p>
+                          {w.recommendedBansosModels?.length > 0 && (
+                            <div className="flex flex-wrap gap-1 mt-1">
+                              {w.recommendedBansosModels.map((rm) => (
+                                <span
+                                  key={rm}
+                                  onClick={() => copyText(rm, `Copied recommended model: ${rm}`)}
+                                  className="px-2 py-0.5 rounded bg-bg border border-border font-mono text-[10px] text-text-main cursor-pointer hover:border-primary"
+                                >
+                                  {rm}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -2653,28 +3098,114 @@ export function App(): React.ReactElement {
                     identifying proxy headers (<code>CF-Connecting-IP</code>, <code>X-Forwarded-For</code>).
                   </p>
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-                    {SDK_PERSONA_LIST.map((p) => (
+                    {sdkPersonaPool.map((p) => (
                       <div
                         key={p.slot}
-                        className="p-3 rounded-xl bg-bg/60 border border-border flex flex-col gap-1"
+                        className="p-3 rounded-xl bg-bg/60 border border-border flex flex-col gap-1.5"
                       >
                         <div className="flex items-center justify-between">
                           <Badge variant="primary" size="sm">
                             Slot #{p.slot + 1}
                           </Badge>
                           <span className="text-[11px] font-mono text-text-muted">
-                            {p.os} • {p.arch}
+                            {p.headers['x-stainless-os'] ?? 'Linux'} •{' '}
+                            {p.headers['x-stainless-arch'] ?? 'x64'}
                           </span>
                         </div>
-                        <p className="text-xs font-mono font-bold text-text-main mt-1">
+                        <p className="text-xs font-mono font-bold text-text-main mt-0.5">
                           {p.label}
                         </p>
-                        <p className="text-[11px] font-mono text-text-muted truncate" title={p.ua}>
-                          {p.ua}
+                        <p className="text-[11px] font-mono text-text-muted truncate" title={p.userAgent}>
+                          UA: {p.userAgent}
                         </p>
+                        <div className="flex flex-wrap gap-1 mt-0.5">
+                          {Object.entries(p.headers)
+                            .filter(([k]) => k !== 'user-agent')
+                            .slice(0, 3)
+                            .map(([k, v]) => (
+                              <span
+                                key={k}
+                                className="px-1.5 py-0.5 rounded bg-surface border border-border/70 font-mono text-[10px] text-text-muted truncate max-w-full"
+                              >
+                                {k}: {v}
+                              </span>
+                            ))}
+                        </div>
                       </div>
                     ))}
                   </div>
+                </Card>
+
+                <Card
+                  title="Per-Connection SDK Persona Assignment & Rotation"
+                  subtitle="Inspect or reassign the sticky SDK Persona Slot (#1–#16) for each connected free-tier account"
+                  icon="fingerprint"
+                >
+                  {connections.length === 0 ? (
+                    <div className="text-center py-8 text-text-muted text-sm">
+                      No provider connections configured yet. Add or seed starter connections in the Providers tab.
+                    </div>
+                  ) : (
+                    <div className="flex flex-col divide-y divide-border/60">
+                      {connections.map((conn) => {
+                        const currentSlot = conn.sdkPersonaSlot ?? 0;
+                        const nextSlot = (currentSlot + 1) % sdkPersonaPool.length;
+                        return (
+                          <div
+                            key={conn.id}
+                            className="py-3 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <ProviderIcon providerId={conn.provider} size={32} />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-sm font-semibold text-text-main truncate">
+                                    {conn.name}
+                                  </span>
+                                  <Badge variant="primary" size="sm">
+                                    Slot #{currentSlot + 1}: {conn.sdkPersona ?? sdkPersonaPool[currentSlot]?.label}
+                                  </Badge>
+                                </div>
+                                <p className="text-xs font-mono text-text-muted truncate mt-0.5">
+                                  {conn.provider} •{' '}
+                                  {conn.baseUrl ? `Proxy: ${conn.baseUrl}` : 'Direct Upstream'}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <select
+                                value={currentSlot}
+                                disabled={updatingPersonaConnId === conn.id}
+                                onChange={(e) =>
+                                  void handleUpdateConnectionPersona(
+                                    conn.id,
+                                    Number(e.target.value)
+                                  )
+                                }
+                                className="py-1.5 px-2.5 text-xs bg-bg border border-border rounded-lg text-text-main"
+                              >
+                                {sdkPersonaPool.map((p) => (
+                                  <option key={p.slot} value={p.slot}>
+                                    Slot #{p.slot + 1} — {p.label}
+                                  </option>
+                                ))}
+                              </select>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                icon="autorenew"
+                                loading={updatingPersonaConnId === conn.id}
+                                onClick={() => void handleUpdateConnectionPersona(conn.id, nextSlot)}
+                              >
+                                Rotate Next
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </Card>
               </div>
             )}
@@ -2775,14 +3306,142 @@ export function App(): React.ReactElement {
             )}
 
             {/* ==============================================================
-                TAB 11: SYSTEM -> TRANSLATOR & SETTINGS
+                TAB 11: SYSTEM -> INTERACTIVE PROTOCOL TRANSLATOR INSPECTOR
                ============================================================== */}
-            {(activeTab === 'translator' || activeTab === 'settings') && (
+            {activeTab === 'translator' && (
               <div className="flex flex-col gap-6">
                 <Card
-                  title="Zero-Buffer Edge Protocol Translator & Settings"
-                  subtitle="Automatic translation between OpenAI, Anthropic Messages, and Gemini v1beta streams"
+                  title="Interactive Multi-Protocol Edge Translator Inspector"
+                  subtitle="Translate inbound OpenAI Chat / Responses / Anthropic Messages / Gemini payloads into Canonical IR and upstream JSON"
                   icon="translate"
+                >
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+                    <div>
+                      <label className="text-xs font-medium text-text-muted mb-1 block">
+                        Inbound Client Protocol
+                      </label>
+                      <select
+                        value={trInbound}
+                        onChange={(e) => {
+                          const proto = e.target.value as typeof trInbound;
+                          setTrInbound(proto);
+                          setTrInput(TRANSLATOR_PRESETS[proto]);
+                        }}
+                        className="w-full py-2 px-3 text-sm bg-bg border border-border rounded-lg text-text-main"
+                      >
+                        <option value="openai-chat">OpenAI Chat (/v1/chat/completions)</option>
+                        <option value="openai-responses">OpenAI Responses (/v1/responses)</option>
+                        <option value="anthropic-messages">Anthropic Messages (/v1/messages)</option>
+                        <option value="gemini">Google Gemini (/v1beta/models/...)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium text-text-muted mb-1 block">
+                        Target Upstream Protocol
+                      </label>
+                      <select
+                        value={trUpstream}
+                        onChange={(e) => setTrUpstream(e.target.value as typeof trUpstream)}
+                        className="w-full py-2 px-3 text-sm bg-bg border border-border rounded-lg text-text-main"
+                      >
+                        <option value="openai-chat">OpenAI Chat Compatible</option>
+                        <option value="anthropic-messages">Anthropic Messages API</option>
+                        <option value="gemini">Google Gemini v1beta</option>
+                      </select>
+                    </div>
+                    <Input
+                      label="Target Model ID"
+                      value={trModel}
+                      onChange={(e) => setTrModel(e.target.value)}
+                      placeholder="e.g. claude-sonnet-4-6"
+                    />
+                  </div>
+
+                  <div className="mb-3">
+                    <label className="text-xs font-medium text-text-muted mb-1 block">
+                      Inbound Request JSON Payload
+                    </label>
+                    <textarea
+                      rows={8}
+                      value={trInput}
+                      onChange={(e) => setTrInput(e.target.value)}
+                      className="w-full p-3 rounded-lg bg-bg border border-border font-mono text-xs text-text-main focus:border-primary focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 mb-4">
+                    {trError ? (
+                      <p className="text-xs text-red-400">{trError}</p>
+                    ) : (
+                      <span className="text-xs text-text-muted">
+                        Runs the exact edge parsers and upstream payload builders in `src/sse/translators/*`
+                      </span>
+                    )}
+                    <Button
+                      icon="sync_alt"
+                      loading={trRunning}
+                      onClick={() => void handleInspectTranslator()}
+                    >
+                      Translate Live
+                    </Button>
+                  </div>
+
+                  {trResult && (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      <div className="p-3 rounded-xl bg-bg border border-border">
+                        <div className="flex items-center justify-between mb-2">
+                          <Badge variant="info" size="sm">
+                            Canonical Intermediate Representation (IR)
+                          </Badge>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon="content_copy"
+                            onClick={() =>
+                              copyText(
+                                JSON.stringify(trResult.canonical, null, 2),
+                                'Copied Canonical IR!'
+                              )
+                            }
+                          >
+                            Copy
+                          </Button>
+                        </div>
+                        <pre className="font-mono text-[11px] text-text-main overflow-x-auto max-h-80">
+                          {JSON.stringify(trResult.canonical, null, 2)}
+                        </pre>
+                      </div>
+                      <div className="p-3 rounded-xl bg-bg border border-border">
+                        <div className="flex items-center justify-between mb-2">
+                          <Badge variant="primary" size="sm">
+                            Translated Upstream Payload ({trResult.targetModel})
+                          </Badge>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon="content_copy"
+                            onClick={() =>
+                              copyText(
+                                JSON.stringify(trResult.upstreamPayload, null, 2),
+                                'Copied Upstream JSON!'
+                              )
+                            }
+                          >
+                            Copy
+                          </Button>
+                        </div>
+                        <pre className="font-mono text-[11px] text-text-main overflow-x-auto max-h-80">
+                          {JSON.stringify(trResult.upstreamPayload, null, 2)}
+                        </pre>
+                      </div>
+                    </div>
+                  )}
+                </Card>
+
+                <Card
+                  title="Zero-Buffer Edge Protocol Translator Architecture"
+                  subtitle="Automatic translation between OpenAI, Anthropic Messages, and Gemini v1beta streams"
+                  icon="hub"
                 >
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div className="p-4 rounded-xl bg-bg/60 border border-border">
@@ -2820,6 +3479,326 @@ export function App(): React.ReactElement {
                         Every response carries X-BansosRouter-Cost-IDR: Rp 0 and
                         X-BansosRouter-Cost-USD: 0.000000.
                       </p>
+                    </div>
+                  </div>
+                </Card>
+              </div>
+            )}
+
+            {/* ==============================================================
+                TAB 12: SYSTEM -> SETTINGS, ALIASES, WEBHOOKS & MAINTENANCE
+               ============================================================== */}
+            {activeTab === 'settings' && (
+              <div className="flex flex-col gap-6">
+                {/* 1. Global Gateway Defaults */}
+                <Card
+                  title="Global Gateway Defaults & $0 / Rp 0 Lock"
+                  subtitle="Persisted in Cloudflare D1 `settings` table and applied to incoming gateway requests"
+                  icon="tune"
+                  action={
+                    <Badge variant="success" icon="lock">
+                      $0 / Rp 0 Lock Active (Immutable)
+                    </Badge>
+                  }
+                >
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                    <div>
+                      <label className="text-xs font-medium text-text-muted mb-1 block">
+                        Default Routing Strategy
+                      </label>
+                      <select
+                        value={settingStrategy}
+                        onChange={(e) => setSettingStrategy(e.target.value)}
+                        className="w-full py-2 px-3 text-sm bg-bg border border-border rounded-lg text-text-main"
+                      >
+                        {(data?.catalogs.strategies ?? ['thrifty', 'p2c', 'reset-aware']).map(
+                          (s) => (
+                            <option key={s} value={s}>
+                              {s}
+                            </option>
+                          )
+                        )}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium text-text-muted mb-1 block">
+                        Default Token Compression Profile
+                      </label>
+                      <select
+                        value={settingCompression}
+                        onChange={(e) => setSettingCompression(e.target.value)}
+                        className="w-full py-2 px-3 text-sm bg-bg border border-border rounded-lg text-text-main"
+                      >
+                        {(
+                          data?.catalogs.compressionProfiles ?? [
+                            'off',
+                            'lite',
+                            'balanced',
+                            'aggressive',
+                            'ultra',
+                          ]
+                        ).map((cp) => (
+                          <option key={cp} value={cp}>
+                            {cp}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-border/60">
+                    <div className="flex items-center gap-6 flex-wrap">
+                      <label className="flex items-center gap-2 text-sm text-text-main cursor-pointer">
+                        <Toggle
+                          size="sm"
+                          checked={settingSanitize}
+                          onChange={setSettingSanitize}
+                        />
+                        <span>Auto-Sanitize Secrets &amp; PII in Outputs</span>
+                      </label>
+                      <label className="flex items-center gap-2 text-sm text-text-main cursor-pointer">
+                        <Toggle
+                          size="sm"
+                          checked={requireApiKey}
+                          onChange={setRequireApiKey}
+                        />
+                        <span>Require `bansos_live_*` Key</span>
+                      </label>
+                    </div>
+                    <Button
+                      icon="save"
+                      loading={settingsSaving}
+                      onClick={() => void handleSaveSettings()}
+                    >
+                      Save Settings
+                    </Button>
+                  </div>
+                </Card>
+
+                {/* 2. Model Aliases Manager */}
+                <Card
+                  title="Model Aliases"
+                  subtitle="Remap legacy or client-requested model IDs (e.g. gpt-4o -> bansos/coding)"
+                  icon="alt_route"
+                >
+                  <form
+                    onSubmit={(e) => void handleCreateAlias(e)}
+                    className="grid grid-cols-1 md:grid-cols-5 gap-3 mb-4 items-end"
+                  >
+                    <Input
+                      label="Source Model"
+                      placeholder="gpt-4o"
+                      value={aliasSource}
+                      onChange={(e) => setAliasSource(e.target.value)}
+                      required
+                    />
+                    <Input
+                      label="Target Model / Combo"
+                      placeholder="bansos/coding"
+                      value={aliasTarget}
+                      onChange={(e) => setAliasTarget(e.target.value)}
+                      required
+                    />
+                    <Input
+                      label="Target Provider (Optional)"
+                      placeholder="groq"
+                      value={aliasProvider}
+                      onChange={(e) => setAliasProvider(e.target.value)}
+                    />
+                    <Input
+                      label="Description"
+                      placeholder="Route GPT-4o calls to free pool"
+                      value={aliasDesc}
+                      onChange={(e) => setAliasDesc(e.target.value)}
+                    />
+                    <Button type="submit" icon="add" fullWidth>
+                      Add Alias
+                    </Button>
+                  </form>
+
+                  {aliases.length === 0 ? (
+                    <p className="text-xs text-text-muted py-4 text-center">
+                      No custom model aliases defined yet.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-border/60">
+                      {aliases.map((al) => (
+                        <div
+                          key={al.id}
+                          className="py-2.5 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <code className="text-xs font-mono font-semibold text-text-main">
+                                {al.sourceModel}
+                              </code>
+                              <span className="text-xs text-text-muted">-&gt;</span>
+                              <code className="text-xs font-mono font-semibold text-primary">
+                                {al.targetModel}
+                              </code>
+                              {al.targetProvider && (
+                                <Badge variant="default" size="sm">
+                                  {al.targetProvider}
+                                </Badge>
+                              )}
+                            </div>
+                            {al.description && (
+                              <p className="text-xs text-text-muted mt-0.5">{al.description}</p>
+                            )}
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon="delete"
+                            onClick={() => void handleDeleteAlias(al.id)}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </Card>
+
+                {/* 3. Outbound Webhooks Manager */}
+                <Card
+                  title="Outbound Alert Webhooks"
+                  subtitle="Non-blocking notifications via executionCtx.waitUntil() for Discord, Slack, Telegram, or HTTP"
+                  icon="notifications_active"
+                  action={
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon="send"
+                      onClick={() => void handleTestWebhooks()}
+                    >
+                      Send Test Ping
+                    </Button>
+                  }
+                >
+                  <form
+                    onSubmit={(e) => void handleCreateWebhook(e)}
+                    className="grid grid-cols-1 md:grid-cols-5 gap-3 mb-4 items-end"
+                  >
+                    <Input
+                      label="Webhook Name"
+                      placeholder="Discord Ops Alert"
+                      value={whName}
+                      onChange={(e) => setWhName(e.target.value)}
+                      required
+                    />
+                    <div>
+                      <label className="text-xs font-medium text-text-muted mb-1 block">
+                        Channel Type
+                      </label>
+                      <select
+                        value={whType}
+                        onChange={(e) => setWhType(e.target.value)}
+                        className="w-full py-2 px-3 text-sm bg-bg border border-border rounded-lg text-text-main"
+                      >
+                        <option value="discord">Discord</option>
+                        <option value="slack">Slack</option>
+                        <option value="telegram">Telegram</option>
+                        <option value="generic">Generic JSON</option>
+                      </select>
+                    </div>
+                    <Input
+                      label="Target URL"
+                      placeholder="https://discord.com/api/webhooks/..."
+                      value={whTargetUrl}
+                      onChange={(e) => setWhTargetUrl(e.target.value)}
+                      required
+                    />
+                    <Input
+                      label="Signature Secret (Optional)"
+                      placeholder="x-bansosrouter-signature"
+                      value={whSecret}
+                      onChange={(e) => setWhSecret(e.target.value)}
+                    />
+                    <Button type="submit" icon="add" fullWidth>
+                      Add Webhook
+                    </Button>
+                  </form>
+
+                  {webhooksList.length === 0 ? (
+                    <p className="text-xs text-text-muted py-4 text-center">
+                      No outbound webhooks configured yet.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-border/60">
+                      {webhooksList.map((wh) => (
+                        <div
+                          key={wh.id}
+                          className="py-2.5 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-sm font-semibold text-text-main">
+                                {wh.name}
+                              </span>
+                              <Badge variant="info" size="sm">
+                                {wh.type}
+                              </Badge>
+                              {wh.lastStatus !== null && (
+                                <Badge
+                                  variant={
+                                    wh.lastStatus >= 200 && wh.lastStatus < 300
+                                      ? 'success'
+                                      : 'warning'
+                                  }
+                                  size="sm"
+                                >
+                                  HTTP {wh.lastStatus}
+                                </Badge>
+                              )}
+                            </div>
+                            <p className="text-xs font-mono text-text-muted truncate mt-0.5">
+                              {wh.targetUrl}
+                            </p>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon="delete"
+                            onClick={() => void handleDeleteWebhook(wh.id)}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </Card>
+
+                {/* 4. Cron Maintenance & 3-Layer Resilience Controls */}
+                <Card
+                  title="Cron Maintenance & 3-Layer Resilience"
+                  subtitle="Trigger OAuth token refresh, 5-hour quota window resets, or clear Cloudflare KV lockouts"
+                  icon="build"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <p className="text-xs text-text-muted">
+                        Scheduled maintenance runs every 15 minutes via Cloudflare Cron Trigger (`*/15 * * * *`).
+                      </p>
+                      {cronResultMsg && (
+                        <p className="text-xs font-mono text-primary mt-1">{cronResultMsg}</p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon="schedule"
+                        loading={cronRunning}
+                        onClick={() => void handleRunCronNow()}
+                      >
+                        Run Cron Maintenance Now
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        icon="restart_alt"
+                        onClick={() => void handleResetResilience()}
+                      >
+                        Reset All Lockouts
+                      </Button>
                     </div>
                   </div>
                 </Card>
