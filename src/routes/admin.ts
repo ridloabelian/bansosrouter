@@ -30,6 +30,7 @@ import {
   BANSOS_VERIFICATION_WATCHLIST,
   getTotalMonthlyBansosTokens,
   findProviderRegistryItem,
+  isPaidProviderBlocked,
 } from '../lib/catalogs';
 import {
   listActiveResilienceStates,
@@ -232,8 +233,45 @@ adminRouter.post('/connections', async (c) => {
 
   const now = Date.now();
   const id = `conn_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
-  const provider = body.provider ?? 'gemini';
+  const provider = (body.provider ?? 'gemini').trim().toLowerCase();
+
+  // Server-side $0 / Rp 0 Lock: reject paid-only providers or tier='paid'/'payg'
+  const requestedTier = (body.tier ?? '').trim().toLowerCase();
+  if (isPaidProviderBlocked(provider) || requestedTier === 'paid' || requestedTier === 'payg') {
+    return c.json(
+      {
+        ok: false,
+        code: 'BANSOS_ZERO_COST_LOCK',
+        error: `BansosRouter $0 / Rp 0 Lock: Provider "${provider}" (paid/PAYG) diblokir karena tidak memiliki free tier gratis.`,
+        freeAlternatives: BANSOS_VERIFICATION_WATCHLIST.map((w) => w.freeAlternative),
+      },
+      403
+    );
+  }
+
   const regItem = findProviderRegistryItem(provider);
+
+  let validatedModels =
+    body.supportedModels && body.supportedModels.length > 0
+      ? body.supportedModels.map((m) => m.trim()).filter(Boolean)
+      : regItem?.defaultModels ?? ['gemini-2.5-flash'];
+
+  if (provider === 'openrouter' && body.supportedModels && body.supportedModels.length > 0) {
+    const freeOnly = validatedModels.filter((m) => m.endsWith(':free'));
+    if (freeOnly.length === 0) {
+      return c.json(
+        {
+          ok: false,
+          code: 'OPENROUTER_FREE_SUFFIX_REQUIRED',
+          error:
+            'BansosRouter $0 Lock: Model OpenRouter wajib berakhiran ":free" (contoh: deepseek/deepseek-r1:free).',
+        },
+        400
+      );
+    }
+    validatedModels = freeOnly;
+  }
+
   const encrypted = await encryptCredentials(
     {
       apiKey: body.apiKey?.trim() || 'bansos-zero-key',
@@ -271,10 +309,7 @@ adminRouter.post('/connections', async (c) => {
   );
 
   const windowResetAt = now + 5 * 3600 * 1000;
-  const resolvedModels =
-    body.supportedModels && body.supportedModels.length > 0
-      ? body.supportedModels
-      : regItem?.defaultModels ?? ['gemini-2.5-flash'];
+  const resolvedModels = validatedModels;
 
   await c.env.DB.prepare(
     `INSERT INTO provider_connections (
@@ -413,14 +448,14 @@ adminRouter.post('/connections/seed-demo', async (c) => {
   ];
 
   await c.env.DB.batch(
-    starterConns.map((sc) =>
+    starterConns.map((sc, index) =>
       c.env.DB.prepare(
         `INSERT OR REPLACE INTO provider_connections (
           id, name, provider, auth_type, encrypted_credentials, account_label,
           priority, weight, tier, tos_risk, daily_token_limit, tokens_used_today,
           window_token_limit, tokens_used_window, window_reset_at, token_expires_at,
-          status, avg_latency_ms, supported_models_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 100, ?, ?, ?, 8400, ?, 2400, ?, ?, 'active', 185, ?, ?, ?)`
+          status, avg_latency_ms, supported_models_json, metadata_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 100, ?, ?, ?, 8400, ?, 2400, ?, ?, 'active', 185, ?, ?, ?, ?)`
       ).bind(
         sc.id,
         sc.name,
@@ -436,6 +471,7 @@ adminRouter.post('/connections/seed-demo', async (c) => {
         fiveHours,
         fiveHours,
         JSON.stringify(sc.models),
+        JSON.stringify({ personaSlot: index % SDK_FINGERPRINT_POOL.length }),
         now,
         now
       )

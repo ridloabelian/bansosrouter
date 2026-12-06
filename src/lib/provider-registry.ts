@@ -51,7 +51,7 @@ export const PROVIDER_CATEGORIES: ProviderCategoryMeta[] = [
     id: 'all',
     label: 'All Providers',
     shortLabel: 'All',
-    description: 'Complete OmniRoute + 9router Cloudflare-compatible catalog',
+    description: 'Complete BansosRouter Free-Tier, OAuth, Zero-Key & Bansos Credit catalog (paid-only excluded)',
   },
   {
     id: 'oauth',
@@ -251,7 +251,7 @@ const RAW_PROVIDERS: CompactProviderTuple[] = [
   // ============================================================================
   // 5. AI GATEWAYS & AGGREGATORS (45 Providers)
   // ============================================================================
-  ['openrouter', 'OpenRouter', 'gateways', '#F97316', 'OR', 'api_key', 'freemium', 'safe', 'openai-chat', 'https://openrouter.ai/api/v1', 'https://openrouter.ai', ['deepseek/deepseek-r1:free', 'anthropic/claude-sonnet-4-6', 'google/gemini-2.5-pro'], '300+ models + `:free` model pool with unified OpenAI API'],
+  ['openrouter', 'OpenRouter', 'gateways', '#F97316', 'OR', 'api_key', 'freemium', 'safe', 'openai-chat', 'https://openrouter.ai/api/v1', 'https://openrouter.ai', ['deepseek/deepseek-r1:free', 'qwen/qwen3-235b-a22b:free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'meta-llama/llama-3.3-70b-instruct:free'], '300+ models + `:free` model pool locked at $0.00 in BansosRouter'],
   ['github-models', 'GitHub Models (Azure AI)', 'gateways', '#24292F', 'GM', 'api_key', 'free', 'safe', 'openai-chat', 'https://models.inference.ai.azure.com', 'https://github.com/marketplace/models', ['gpt-4o', 'o3-mini', 'DeepSeek-R1', 'Llama-3.3-70B-Instruct'], 'Free developer playground powered by GitHub PAT & Azure AI'],
   ['requesty', 'Requesty Router', 'gateways', '#6366F1', 'RQ', 'api_key', 'freemium', 'safe', 'openai-chat', 'https://router.requesty.ai/v1', 'https://requesty.ai', ['anthropic/claude-sonnet-4-6', 'openai/gpt-4o'], 'Smart LLM router for Claude Code, Cline, and Roo Code'],
   ['vercel-ai-gateway', 'Vercel AI Gateway', 'gateways', '#111827', 'VAI', 'api_key', 'paid', 'safe', 'openai-chat', 'https://ai-gateway.vercel.sh/v1', 'https://vercel.com/ai', ['anthropic/claude-sonnet-4-6', 'openai/gpt-4o'], 'Vercel unified edge AI gateway'],
@@ -445,7 +445,7 @@ const RAW_PROVIDERS: CompactProviderTuple[] = [
   // ============================================================================
   // 13. SELF-HOSTED / CLOUDFLARE TUNNEL RUNTIMES (10 Providers)
   // ============================================================================
-  ['ollama-local', 'Ollama (via Cloudflare Tunnel / HTTPS)', 'remote_local', '#58A6FF', 'OL', 'api_key', 'free', 'safe', 'openai-chat', 'https://ollama-tunnel.example.com/v1', 'https://ollama.com', ['qwen2.5-coder:32b', 'deepseek-r1:32b', 'llama3.3:70b'], 'Connect your self-hosted Ollama server to FlareRoute via Cloudflare Tunnel (`cloudflared`)'],
+  ['ollama-local', 'Ollama (via Cloudflare Tunnel / HTTPS)', 'remote_local', '#58A6FF', 'OL', 'api_key', 'free', 'safe', 'openai-chat', 'https://ollama-tunnel.example.com/v1', 'https://ollama.com', ['qwen2.5-coder:32b', 'deepseek-r1:32b', 'llama3.3:70b'], 'Connect your self-hosted Ollama server to BansosRouter via Cloudflare Tunnel (`cloudflared`)'],
   ['vllm', 'vLLM Server (via HTTPS / Tunnel)', 'remote_local', '#0F766E', 'VL', 'api_key', 'free', 'safe', 'openai-chat', 'https://vllm-tunnel.example.com/v1', 'https://docs.vllm.ai', ['Qwen/Qwen2.5-Coder-32B-Instruct'], 'Connect a self-hosted vLLM GPU cluster via HTTPS or Cloudflare Tunnel'],
   ['lm-studio', 'LM Studio Server (via Tunnel)', 'remote_local', '#4A148C', 'LM', 'api_key', 'free', 'safe', 'openai-chat', 'https://lmstudio-tunnel.example.com/v1', 'https://lmstudio.ai', ['mlx-community/Qwen2.5-Coder-32B-Instruct-4bit'], 'Connect Apple Silicon / Desktop LM Studio server via Cloudflare Tunnel'],
   ['llama-cpp', 'llama.cpp HTTP Server (via Tunnel)', 'remote_local', '#795548', 'LC', 'api_key', 'free', 'safe', 'openai-chat', 'https://llamacpp-tunnel.example.com/v1', 'https://github.com/ggml-org/llama.cpp', ['local-gguf-model'], 'Connect `llama-server` GGUF endpoint via HTTPS tunnel'],
@@ -468,6 +468,14 @@ const RAW_PROVIDERS: CompactProviderTuple[] = [
   ['artbloom', 'Artbloom ($100 Bansos Credit)', 'gateways', '#EC4899', 'AB', 'api_key', 'free', 'safe', 'openai-chat', 'https://api.artbloom.ai/v1', 'https://bansos.dev/list/', ['claude-sonnet-4-6', 'gpt-4o', 'deepseek-r1'], 'Bansos $100 Free AI API Credit tanpa kartu kredit + Daily Check-in (rujukan bansos.dev)'],
   ['kie-ai', 'Kie.ai (Bansos Free Credit)', 'gateways', '#0EA5E9', 'KI', 'api_key', 'free', 'safe', 'openai-chat', 'https://api.kie.ai/v1', 'https://bansos.dev/list/', ['deepseek-r1', 'gpt-4o-mini'], 'Penyedia API AI murah & cepat dengan saldo gratis awal (rujukan bansos.dev)'],
 ];
+
+export const BLOCKED_PAID_PROVIDER_IDS: ReadonlySet<string> = new Set(
+  RAW_PROVIDERS.filter(([, , , , , , tier]) => tier === 'paid').map(([id]) => id)
+);
+
+export function isPaidProviderBlocked(providerId: string): boolean {
+  return BLOCKED_PAID_PROVIDER_IDS.has(providerId.trim().toLowerCase());
+}
 
 /**
  * BansosRouter 100% Free-Tier Lock:

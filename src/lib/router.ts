@@ -84,8 +84,9 @@ export function getDefaultModelForProvider(provider: string, supportedModelsJson
     case 'qwen':
       return 'qwen-2.5-coder-32b';
     case 'openrouter':
+      return 'deepseek/deepseek-r1:free';
     case 'chutes':
-      return 'deepseek-r1';
+      return 'deepseek-ai/DeepSeek-R1';
     case 'nvidia':
       return 'nvidia/nemotron-3-ultra-550b-a55b';
     case 'mistral':
@@ -164,6 +165,9 @@ const NO_CC_PROVIDERS = new Set([
   'chutes',
   'sealion',
   'bynara',
+  'uncloseai',
+  'aihorde',
+  'duckduckgo-web',
 ]);
 
 /**

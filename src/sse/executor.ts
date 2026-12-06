@@ -582,6 +582,21 @@ export async function executeUpstreamCandidate(
   const bearerToken = creds.copilotToken ?? creds.accessToken ?? creds.apiKey ?? '';
   const upstreamProto = getUpstreamProtocolForProvider(connection.provider);
 
+  // BansosRouter $0 Lock: enforce `:free` suffix on all OpenRouter requests
+  let effectiveModel = targetModel;
+  if (connection.provider === 'openrouter') {
+    if (effectiveModel === 'deepseek-r1') {
+      effectiveModel = 'deepseek/deepseek-r1:free';
+    }
+    if (!effectiveModel.endsWith(':free')) {
+      const err = new Error(
+        `BansosRouter $0 Lock: Model OpenRouter "${effectiveModel}" ditolak karena tidak berakhiran ":free".`
+      ) as Error & { statusCode?: number };
+      err.statusCode = 403;
+      throw err;
+    }
+  }
+
   // 1. Native Cloudflare Workers AI binding (`env.AI`) or built-in simulated Bansos test account
   if (
     upstreamProto === 'workers-ai' ||
@@ -596,7 +611,7 @@ export async function executeUpstreamCandidate(
         ...(req.systemPrompt ? [{ role: 'system', content: req.systemPrompt }] : []),
         ...req.messages.map((m) => ({ role: m.role, content: m.content })),
       ];
-      const aiResult = (await env.AI.run(targetModel, {
+      const aiResult = (await env.AI.run(effectiveModel, {
         messages: cfMessages,
       })) as Record<string, unknown>;
       replyText =
@@ -605,7 +620,7 @@ export async function executeUpstreamCandidate(
           : JSON.stringify(aiResult);
     } else {
       const lastUser = [...req.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
-      replyText = `[BansosRouter Edge Gateway (Rp 0 / $0 Lock) — ${connection.name} (${targetModel})]\nBerhasil memproses request Anda (${promptTokens} token setelah kompresi 10-Layer) dengan biaya Rp 0 ($0.00). Pesan terakhir: "${lastUser.slice(
+      replyText = `[BansosRouter Edge Gateway (Rp 0 / $0 Lock) — ${connection.name} (${effectiveModel})]\nBerhasil memproses request Anda (${promptTokens} token setelah kompresi 10-Layer) dengan biaya Rp 0 ($0.00). Pesan terakhir: "${lastUser.slice(
         0,
         160
       )}"`;
@@ -618,7 +633,7 @@ export async function executeUpstreamCandidate(
         kind: 'json',
         response: {
           id: `bansos_${crypto.randomUUID().slice(0, 18)}`,
-          model: targetModel,
+          model: effectiveModel,
           content: replyText,
           finishReason: 'stop',
           usage: {
@@ -635,7 +650,7 @@ export async function executeUpstreamCandidate(
     const words = replyText.split(/(?=\s)/);
     const stream = new ReadableStream<CanonicalStreamChunk>({
       start(controller) {
-        controller.enqueue({ type: 'start', model: targetModel, promptTokens });
+        controller.enqueue({ type: 'start', model: effectiveModel, promptTokens });
         for (const w of words) {
           controller.enqueue({ type: 'text_delta', textDelta: w });
         }
@@ -693,15 +708,15 @@ export async function executeUpstreamCandidate(
     } else {
       headers['x-api-key'] = bearerToken;
     }
-    bodyObj = buildAnthropicMessagesUpstreamBody(req, targetModel);
+    bodyObj = buildAnthropicMessagesUpstreamBody(req, effectiveModel);
   } else if (upstreamProto === 'gemini') {
     const action = req.stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
     if (connection.authType.startsWith('oauth') || connection.authType === 'service_account') {
-      url = `${baseUrl}/v1beta/models/${encodeURIComponent(targetModel)}:${action}`;
+      url = `${baseUrl}/v1beta/models/${encodeURIComponent(effectiveModel)}:${action}`;
       headers['authorization'] = `Bearer ${bearerToken}`;
     } else {
       const sep = action.includes('?') ? '&' : '?';
-      url = `${baseUrl}/v1beta/models/${encodeURIComponent(targetModel)}:${action}${sep}key=${encodeURIComponent(
+      url = `${baseUrl}/v1beta/models/${encodeURIComponent(effectiveModel)}:${action}${sep}key=${encodeURIComponent(
         bearerToken
       )}`;
     }
@@ -721,7 +736,7 @@ export async function executeUpstreamCandidate(
       headers['http-referer'] = 'https://bansosrouter.workers.dev';
       headers['x-title'] = 'BansosRouter (100% Free LLM Gateway)';
     }
-    bodyObj = buildOpenAIChatUpstreamBody(req, targetModel);
+    bodyObj = buildOpenAIChatUpstreamBody(req, effectiveModel);
   }
 
   const upstreamRes = await fetch(url, {
@@ -745,7 +760,7 @@ export async function executeUpstreamCandidate(
     const canonicalStream = parseUpstreamSseToCanonicalStream(
       upstreamRes.body,
       upstreamProto,
-      targetModel,
+      effectiveModel,
       onStreamUsage
     );
     return { kind: 'stream', stream: canonicalStream };
@@ -754,11 +769,11 @@ export async function executeUpstreamCandidate(
   const rawJson = (await upstreamRes.json()) as Record<string, unknown>;
   let canonicalResp: CanonicalResponse;
   if (upstreamProto === 'anthropic-messages') {
-    canonicalResp = parseAnthropicMessagesResponse(rawJson, targetModel);
+    canonicalResp = parseAnthropicMessagesResponse(rawJson, effectiveModel);
   } else if (upstreamProto === 'gemini') {
-    canonicalResp = parseGeminiResponse(rawJson, targetModel);
+    canonicalResp = parseGeminiResponse(rawJson, effectiveModel);
   } else {
-    canonicalResp = parseOpenAIChatResponse(rawJson, targetModel);
+    canonicalResp = parseOpenAIChatResponse(rawJson, effectiveModel);
   }
 
   return { kind: 'json', response: canonicalResp };
