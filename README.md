@@ -55,13 +55,14 @@ Katalog provider dan model gratis di dalam [`src/lib/catalogs.ts`](./src/lib/cat
 
 2. **Inisialisasi database lokal Cloudflare D1 & jalankan server pengembangan**:
    ```bash
-   npm run db:init:local
+   npm run db:migrate:local
    npm run dev
    ```
 
-3. **Pemeriksaan tipe TypeScript & build produksi**:
+3. **Pemeriksaan tipe TypeScript, automated test, & build produksi**:
    ```bash
    npm run typecheck
+   npm test
    npm run build
    ```
 
