@@ -39,6 +39,10 @@ const BANSOS_ZERO_COST_HEADERS = {
   'X-BansosRouter-Cost-IDR': 'Rp 0',
 } as const;
 
+function toAsciiHeaderValue(value: string): string {
+  return value.replace(/[^\x20-\x7E]/g, '|');
+}
+
 async function loadGatewaySettingsDefaults(d1: D1Database): Promise<{
   defaultStrategy?: string;
   defaultCompression?: string;
@@ -266,6 +270,11 @@ async function handleUnifiedInference(
       ? apiKey.defaultStrategy
       : undefined;
 
+  const explicitHeaderStrategy =
+    c.req.header('x-bansosrouter-strategy') ??
+    c.req.header('x-flareroute-strategy') ??
+    undefined;
+
   let route;
   try {
     route = await resolveRoute(c.env.DB, c.env.FLAREROUTE_KV, {
@@ -277,9 +286,9 @@ async function handleUnifiedInference(
         canonicalReq.thinkingBudgetTokens || canonicalReq.reasoningEffort
       ),
       apiKeyQuotaSharePercent: apiKey?.quotaSharePercent ?? 100,
+      explicitStrategyOverride: explicitHeaderStrategy,
       preferredStrategy:
-        c.req.header('x-bansosrouter-strategy') ??
-        c.req.header('x-flareroute-strategy') ??
+        explicitHeaderStrategy ??
         keyPreferredStrategy ??
         settingsDefaults.defaultStrategy ??
         c.env.DEFAULT_ROUTING_STRATEGY,
@@ -359,7 +368,9 @@ async function handleUnifiedInference(
         'X-BansosRouter-Provider': route.primary.provider,
         'X-BansosRouter-Model': route.primary.model,
         'X-BansosRouter-Strategy': route.strategyUsed,
-        'X-BansosRouter-Account-Persona': `Slot #${persona.slot}: ${persona.label}`,
+        'X-BansosRouter-Account-Persona': toAsciiHeaderValue(
+          `Slot #${persona.slot}: ${persona.label}`
+        ),
         ...BANSOS_ZERO_COST_HEADERS,
         'X-BansosRouter-Latency-Ms': String(latencyMs),
         'X-BansosRouter-Tokens-Saved': String(compressionStats.tokensSaved),
@@ -491,7 +502,9 @@ async function handleUnifiedInference(
         'X-BansosRouter-Provider': candidate.provider,
         'X-BansosRouter-Model': candidate.model,
         'X-BansosRouter-Strategy': route.strategyUsed,
-        'X-BansosRouter-Account-Persona': `Slot #${persona.slot}: ${persona.label}`,
+        'X-BansosRouter-Account-Persona': toAsciiHeaderValue(
+          `Slot #${persona.slot}: ${persona.label}`
+        ),
         ...BANSOS_ZERO_COST_HEADERS,
         'X-BansosRouter-Latency-Ms': String(latencyMs),
         'X-BansosRouter-Tokens-Saved': String(compressionStats.tokensSaved),

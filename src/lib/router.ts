@@ -40,6 +40,7 @@ export interface RouteRequestContext {
   requiresThinking?: boolean;
   apiKeyQuotaSharePercent?: number;
   preferredStrategy?: string;
+  explicitStrategyOverride?: string;
 }
 
 function parseJsonStringArray(raw: string): string[] {
@@ -224,7 +225,7 @@ export async function resolveRoute(
 
   const allConnections = connectionsResult.results;
 
-  // Determine effective strategy
+  // Determine effective strategy (explicit request header override > virtual combo preset > combo row > preferredStrategy > thrifty)
   const rawStrategyCandidate =
     comboRow?.strategy ??
     ctx.preferredStrategy ??
@@ -249,6 +250,13 @@ export async function resolveRoute(
   else if (targetModelOrCombo === 'bansos/million-context') strategy = 'context-relay';
   else if (targetModelOrCombo === 'bansos/indo') strategy = 'headroom';
   else if (targetModelOrCombo === 'auto/lkgp') strategy = 'lkgp';
+
+  if (
+    ctx.explicitStrategyOverride &&
+    ROUTING_STRATEGIES.includes(ctx.explicitStrategyOverride as RoutingStrategy)
+  ) {
+    strategy = ctx.explicitStrategyOverride as RoutingStrategy;
+  }
 
   // Build candidate pool
   const candidatePool: Array<{

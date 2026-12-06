@@ -108,7 +108,7 @@ export interface SdkFingerprintPersona {
  */
 export const SDK_FINGERPRINT_POOL: Array<Omit<SdkFingerprintPersona, 'slot'>> = [
   {
-    label: 'OpenAI/Python 1.64.0 (macOS arm64 • Py 3.12)',
+    label: 'OpenAI/Python 1.64.0 (macOS arm64 | Py 3.12)',
     userAgent: 'OpenAI/Python 1.64.0',
     headers: {
       'user-agent': 'OpenAI/Python 1.64.0',
@@ -122,7 +122,7 @@ export const SDK_FINGERPRINT_POOL: Array<Omit<SdkFingerprintPersona, 'slot'>> = 
     },
   },
   {
-    label: 'OpenAI/JS 4.86.1 (Linux x64 • Node 22.13)',
+    label: 'OpenAI/JS 4.86.1 (Linux x64 | Node 22.13)',
     userAgent: 'OpenAI/JS 4.86.1',
     headers: {
       'user-agent': 'OpenAI/JS 4.86.1',
@@ -136,7 +136,7 @@ export const SDK_FINGERPRINT_POOL: Array<Omit<SdkFingerprintPersona, 'slot'>> = 
     },
   },
   {
-    label: 'zhipuai-sdk-python/2.1.5 (Linux x86_64 • Py 3.11)',
+    label: 'zhipuai-sdk-python/2.1.5 (Linux x86_64 | Py 3.11)',
     userAgent: 'zhipuai-sdk-python/2.1.5.20250106 python/3.11.11 Linux/6.8.0-51-generic',
     headers: {
       'user-agent': 'zhipuai-sdk-python/2.1.5.20250106 python/3.11.11 Linux/6.8.0-51-generic',
@@ -153,7 +153,7 @@ export const SDK_FINGERPRINT_POOL: Array<Omit<SdkFingerprintPersona, 'slot'>> = 
     },
   },
   {
-    label: 'LangChain-OpenAI/0.3.7 (Ubuntu • Py 3.12)',
+    label: 'LangChain-OpenAI/0.3.7 (Ubuntu | Py 3.12)',
     userAgent: 'langchain-openai/0.3.7 (Python 3.12.6; Linux x86_64)',
     headers: {
       'user-agent': 'langchain-openai/0.3.7 (Python 3.12.6; Linux x86_64)',
@@ -167,7 +167,7 @@ export const SDK_FINGERPRINT_POOL: Array<Omit<SdkFingerprintPersona, 'slot'>> = 
     },
   },
   {
-    label: 'OpenAI/Go 1.37.0 (Go 1.23.5 • linux/amd64)',
+    label: 'OpenAI/Go 1.37.0 (Go 1.23.5 | linux/amd64)',
     userAgent: 'OpenAI/Go 1.37.0 (go1.23.5; linux/amd64)',
     headers: {
       'user-agent': 'OpenAI/Go 1.37.0 (go1.23.5; linux/amd64)',
@@ -175,7 +175,7 @@ export const SDK_FINGERPRINT_POOL: Array<Omit<SdkFingerprintPersona, 'slot'>> = 
     },
   },
   {
-    label: 'LiteLLM/1.61.15 (macOS arm64 • Py 3.11)',
+    label: 'LiteLLM/1.61.15 (macOS arm64 | Py 3.11)',
     userAgent: 'litellm/1.61.15',
     headers: {
       'user-agent': 'litellm/1.61.15',
@@ -187,7 +187,7 @@ export const SDK_FINGERPRINT_POOL: Array<Omit<SdkFingerprintPersona, 'slot'>> = 
     },
   },
   {
-    label: 'LlamaIndex/0.12.16 (Win11 amd64 • Py 3.12)',
+    label: 'LlamaIndex/0.12.16 (Win11 amd64 | Py 3.12)',
     userAgent: 'llama-index-py/0.12.16 (Python 3.12.4; Windows-11-amd64)',
     headers: {
       'user-agent': 'llama-index-py/0.12.16 (Python 3.12.4; Windows-11-amd64)',
@@ -199,7 +199,7 @@ export const SDK_FINGERPRINT_POOL: Array<Omit<SdkFingerprintPersona, 'slot'>> = 
     },
   },
   {
-    label: 'OpenAI/JS 4.82.0 (Bun 1.2.2 • darwin/arm64)',
+    label: 'OpenAI/JS 4.82.0 (Bun 1.2.2 | darwin/arm64)',
     userAgent: 'OpenAI/JS 4.82.0',
     headers: {
       'user-agent': 'OpenAI/JS 4.82.0',
@@ -213,7 +213,7 @@ export const SDK_FINGERPRINT_POOL: Array<Omit<SdkFingerprintPersona, 'slot'>> = 
     },
   },
   {
-    label: 'OpenAI-DotNet/2.1.0 (.NET 9.0 • win-x64)',
+    label: 'OpenAI-DotNet/2.1.0 (.NET 9.0 | win-x64)',
     userAgent: 'OpenAI-DotNet/2.1.0 (.NET 9.0.2; Microsoft Windows 10.0.22631)',
     headers: {
       'user-agent': 'OpenAI-DotNet/2.1.0 (.NET 9.0.2; Microsoft Windows 10.0.22631)',
@@ -221,7 +221,7 @@ export const SDK_FINGERPRINT_POOL: Array<Omit<SdkFingerprintPersona, 'slot'>> = 
     },
   },
   {
-    label: 'SpringAI/1.0.0-M6 (Java 21 • Linux aarch64)',
+    label: 'SpringAI/1.0.0-M6 (Java 21 | Linux aarch64)',
     userAgent: 'SpringAI/1.0.0-M6 (Java/21.0.6; Linux/aarch64)',
     headers: {
       'user-agent': 'SpringAI/1.0.0-M6 (Java/21.0.6; Linux/aarch64)',
@@ -229,7 +229,7 @@ export const SDK_FINGERPRINT_POOL: Array<Omit<SdkFingerprintPersona, 'slot'>> = 
     },
   },
   {
-    label: 'async-openai/0.27.2 (Rust reqwest/0.12 • Linux x64)',
+    label: 'async-openai/0.27.2 (Rust reqwest/0.12 | Linux x64)',
     userAgent: 'async-openai/0.27.2 reqwest/0.12.12',
     headers: {
       'user-agent': 'async-openai/0.27.2 reqwest/0.12.12',
@@ -237,7 +237,7 @@ export const SDK_FINGERPRINT_POOL: Array<Omit<SdkFingerprintPersona, 'slot'>> = 
     },
   },
   {
-    label: 'OpenAI/Python 1.57.4 (Win11 amd64 • Py 3.11)',
+    label: 'OpenAI/Python 1.57.4 (Win11 amd64 | Py 3.11)',
     userAgent: 'OpenAI/Python 1.57.4',
     headers: {
       'user-agent': 'OpenAI/Python 1.57.4',
@@ -251,7 +251,7 @@ export const SDK_FINGERPRINT_POOL: Array<Omit<SdkFingerprintPersona, 'slot'>> = 
     },
   },
   {
-    label: 'OpenAI/JS 4.79.3 (Deno 2.1.9 • Linux x64)',
+    label: 'OpenAI/JS 4.79.3 (Deno 2.1.9 | Linux x64)',
     userAgent: 'OpenAI/JS 4.79.3',
     headers: {
       'user-agent': 'OpenAI/JS 4.79.3',
@@ -265,7 +265,7 @@ export const SDK_FINGERPRINT_POOL: Array<Omit<SdkFingerprintPersona, 'slot'>> = 
     },
   },
   {
-    label: 'zhipuai-sdk-java/2.3.0 (OkHttp 4.12 • Java 17)',
+    label: 'zhipuai-sdk-java/2.3.0 (OkHttp 4.12 | Java 17)',
     userAgent: 'zhipuai-sdk-java/2.3.0 okhttp/4.12.0',
     headers: {
       'user-agent': 'zhipuai-sdk-java/2.3.0 okhttp/4.12.0',
@@ -274,7 +274,7 @@ export const SDK_FINGERPRINT_POOL: Array<Omit<SdkFingerprintPersona, 'slot'>> = 
     },
   },
   {
-    label: 'python-httpx/0.28.1 (Linux aarch64 • Py 3.13)',
+    label: 'python-httpx/0.28.1 (Linux aarch64 | Py 3.13)',
     userAgent: 'python-httpx/0.28.1',
     headers: {
       'user-agent': 'python-httpx/0.28.1',

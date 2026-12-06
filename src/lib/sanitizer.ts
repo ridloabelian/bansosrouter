@@ -1,13 +1,13 @@
 const SECRET_PATTERNS: Array<{ name: string; regex: RegExp; replacement: string }> = [
   {
-    name: 'OpenAI API Key',
-    regex: /\bsk-(?:proj-|svcacct-|None-)?[A-Za-z0-9_-]{20,}\b/g,
-    replacement: '[REDACTED:OPENAI_KEY]',
-  },
-  {
     name: 'Anthropic API Key',
     regex: /\bsk-ant-(?:api03-|oat01-)?[A-Za-z0-9_-]{20,}\b/g,
     replacement: '[REDACTED:ANTHROPIC_KEY]',
+  },
+  {
+    name: 'OpenAI API Key',
+    regex: /\bsk-(?:proj-|svcacct-|None-)?[A-Za-z0-9_-]{20,}\b/g,
+    replacement: '[REDACTED:OPENAI_KEY]',
   },
   {
     name: 'GitHub Token',
