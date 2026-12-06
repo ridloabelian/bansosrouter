@@ -15,9 +15,11 @@ import type {
   UsageLogRow,
   DomainBudgetRow,
   WebhookRow,
+  SettingRow,
 } from '../db/schema';
 import {
   encryptCredentials,
+  decryptCredentials,
   generateClientApiKey,
   sha256Hex,
 } from '../lib/crypto';
@@ -39,7 +41,27 @@ import {
 import { runTokenCompressionPipeline } from '../lib/compression';
 import { dispatchWebhookEvent } from '../lib/webhooks';
 import { runScheduledMaintenance } from '../lib/oauth';
-import { resolveAccountSdkPersona, SDK_FINGERPRINT_POOL } from '../sse/executor';
+import { getDefaultModelForProvider } from '../lib/router';
+import {
+  resolveAccountSdkPersona,
+  SDK_FINGERPRINT_POOL,
+  getUpstreamProtocolForProvider,
+  getDefaultBaseUrlForProvider,
+} from '../sse/executor';
+import {
+  parseOpenAIChatRequest,
+  buildOpenAIChatUpstreamBody,
+} from '../sse/translators/openai-chat';
+import { parseOpenAIResponsesRequest } from '../sse/translators/openai-responses';
+import {
+  parseAnthropicMessagesRequest,
+  buildAnthropicMessagesUpstreamBody,
+} from '../sse/translators/anthropic-messages';
+import {
+  parseGeminiRequest,
+  buildGeminiUpstreamBody,
+} from '../sse/translators/gemini';
+import type { CanonicalRequest, ProtocolFormat } from '../sse/translators/types';
 
 export const adminRouter = new Hono<{ Bindings: FlareRouteEnv }>();
 
@@ -93,6 +115,8 @@ adminRouter.get('/overview', async (c) => {
     recentLogsRes,
     budgetsRes,
     webhooksRes,
+    aliasesRes,
+    settingsRes,
     resilience,
     statsRow,
   ] = await Promise.all([
@@ -147,6 +171,15 @@ adminRouter.get('/overview', async (c) => {
               is_active AS isActive, last_triggered_at AS lastTriggeredAt, last_status AS lastStatus
        FROM webhooks ORDER BY created_at DESC`
     ).all<WebhookRow>(),
+    c.env.DB.prepare(
+      `SELECT id, source_model AS sourceModel, target_model AS targetModel,
+              target_provider AS targetProvider, description, is_active AS isActive,
+              created_at AS createdAt
+       FROM model_aliases ORDER BY created_at DESC`
+    ).all<ModelAliasRow>(),
+    c.env.DB.prepare(
+      `SELECT key, value_json AS valueJson, description, updated_at AS updatedAt FROM settings`
+    ).all<SettingRow>(),
     listActiveResilienceStates(c.env.FLAREROUTE_KV),
     c.env.DB.prepare(
       `SELECT COUNT(*) AS totalRequests,
@@ -175,7 +208,24 @@ adminRouter.get('/overview', async (c) => {
     };
   });
 
+  const settingsMap: Record<string, unknown> = {
+    default_routing_strategy: c.env.DEFAULT_ROUTING_STRATEGY ?? 'thrifty',
+    default_compression_profile: c.env.DEFAULT_COMPRESSION_PROFILE ?? 'balanced',
+    auto_sanitize_output: true,
+    require_api_key: false,
+    zero_cost_lock: true,
+  };
+  for (const row of settingsRes.results) {
+    try {
+      settingsMap[row.key] = JSON.parse(row.valueJson);
+    } catch {
+      settingsMap[row.key] = row.valueJson;
+    }
+  }
+  settingsMap.zero_cost_lock = true;
+
   return c.json({
+    zeroCostGuarantee: true,
     stats: statsRow ?? {
       totalRequests: 0,
       totalTokens: 0,
@@ -190,7 +240,15 @@ adminRouter.get('/overview', async (c) => {
     recentLogs: recentLogsRes.results,
     budgets: budgetsRes.results,
     webhooks: webhooksRes.results,
+    aliases: aliasesRes.results,
+    settings: settingsMap,
     resilience,
+    sdkPersonaPool: SDK_FINGERPRINT_POOL.map((p, slot) => ({
+      slot,
+      label: p.label,
+      userAgent: p.userAgent,
+      headers: p.headers,
+    })),
     catalogs: {
       strategies: ROUTING_STRATEGIES,
       virtualAutoCombos: VIRTUAL_AUTO_COMBOS,
@@ -483,17 +541,72 @@ adminRouter.post('/connections/seed-demo', async (c) => {
 
 adminRouter.patch('/connections/:id', async (c) => {
   const id = c.req.param('id');
+  const existing = await c.env.DB.prepare(
+    `SELECT id, provider, metadata_json AS metadataJson FROM provider_connections WHERE id = ? LIMIT 1`
+  )
+    .bind(id)
+    .first<{ id: string; provider: string; metadataJson: string }>();
+
+  if (!existing) {
+    return c.json({ ok: false, error: 'Connection not found' }, 404);
+  }
+
   const body = (await c.req.json()) as {
     status?: string;
     name?: string;
     priority?: number;
+    weight?: number;
+    dailyTokenLimit?: number;
+    windowTokenLimit?: number;
+    supportedModels?: string[];
+    personaSlot?: number;
     baseUrl?: string | null;
   };
+
+  let nextSupportedModelsJson: string | null = null;
+  if (Array.isArray(body.supportedModels)) {
+    let cleaned = body.supportedModels.map((m) => m.trim()).filter(Boolean);
+    if (existing.provider === 'openrouter' && cleaned.length > 0) {
+      cleaned = cleaned.filter((m) => m.endsWith(':free'));
+      if (cleaned.length === 0) {
+        return c.json(
+          {
+            ok: false,
+            code: 'OPENROUTER_FREE_SUFFIX_REQUIRED',
+            error: 'BansosRouter $0 Lock: Model OpenRouter wajib berakhiran ":free".',
+          },
+          400
+        );
+      }
+    }
+    nextSupportedModelsJson = JSON.stringify(cleaned);
+  }
+
+  let nextMetadataJson: string = existing.metadataJson || '{}';
+  if (typeof body.personaSlot === 'number' && Number.isFinite(body.personaSlot)) {
+    let metaObj: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(existing.metadataJson || '{}');
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        metaObj = parsed as Record<string, unknown>;
+      }
+    } catch {
+      metaObj = {};
+    }
+    metaObj.personaSlot = Math.abs(Math.trunc(body.personaSlot)) % SDK_FINGERPRINT_POOL.length;
+    nextMetadataJson = JSON.stringify(metaObj);
+  }
+
   await c.env.DB.prepare(
     `UPDATE provider_connections
      SET status = COALESCE(?, status),
          name = COALESCE(?, name),
          priority = COALESCE(?, priority),
+         weight = COALESCE(?, weight),
+         daily_token_limit = COALESCE(?, daily_token_limit),
+         window_token_limit = COALESCE(?, window_token_limit),
+         supported_models_json = COALESCE(?, supported_models_json),
+         metadata_json = ?,
          base_url = COALESCE(?, base_url),
          updated_at = ?
      WHERE id = ?`
@@ -502,12 +615,249 @@ adminRouter.patch('/connections/:id', async (c) => {
       body.status ?? null,
       body.name ?? null,
       body.priority ?? null,
+      body.weight ?? null,
+      body.dailyTokenLimit ?? null,
+      body.windowTokenLimit ?? null,
+      nextSupportedModelsJson,
+      nextMetadataJson,
       body.baseUrl !== undefined ? body.baseUrl : null,
       Date.now(),
       id
     )
     .run();
-  return c.json({ ok: true });
+
+  const persona = resolveAccountSdkPersona(id, existing.provider, nextMetadataJson);
+  return c.json({
+    ok: true,
+    sdkPersona: persona.label,
+    sdkPersonaSlot: persona.slot,
+  });
+});
+
+/**
+ * Real Live Connection Health Probe (non-destructive check using isolated SDK Persona)
+ */
+adminRouter.post('/connections/:id/test', async (c) => {
+  const id = c.req.param('id');
+  const conn = await c.env.DB.prepare(
+    `SELECT id, name, provider, auth_type AS authType, encrypted_credentials AS encryptedCredentials,
+            base_url AS baseUrl, supported_models_json AS supportedModelsJson, metadata_json AS metadataJson
+     FROM provider_connections WHERE id = ? LIMIT 1`
+  )
+    .bind(id)
+    .first<ProviderConnectionRow>();
+
+  if (!conn) {
+    return c.json({ ok: false, error: 'Connection not found' }, 404);
+  }
+
+  const start = Date.now();
+  const persona = resolveAccountSdkPersona(conn.id, conn.provider, conn.metadataJson);
+  const upstreamProto = getUpstreamProtocolForProvider(conn.provider);
+  const targetModel = getDefaultModelForProvider(conn.provider, conn.supportedModelsJson);
+  const creds = await decryptCredentials(conn.encryptedCredentials, c.env.ENCRYPTION_SECRET);
+  const token = creds.copilotToken ?? creds.accessToken ?? creds.apiKey ?? '';
+
+  if (token === 'bansos-demo-free-key' || token === 'flareroute-demo-key') {
+    const latencyMs = Math.max(1, Date.now() - start);
+    return c.json({
+      ok: true,
+      mode: 'demo',
+      statusCode: 200,
+      latencyMs,
+      model: targetModel,
+      sdkPersona: persona.label,
+      sdkPersonaSlot: persona.slot,
+      message:
+        'Demo connection ready (simulated Rp 0 mode). Replace with a real free API key for live upstream inference.',
+    });
+  }
+
+  if (upstreamProto === 'workers-ai') {
+    if (!c.env.AI) {
+      const latencyMs = Math.max(1, Date.now() - start);
+      return c.json({
+        ok: true,
+        mode: 'workers-ai-local',
+        statusCode: 200,
+        latencyMs,
+        model: targetModel,
+        sdkPersona: persona.label,
+        sdkPersonaSlot: persona.slot,
+        message:
+          'Workers AI binding (env.AI) not attached in local preview; auto-enabled on Cloudflare Workers runtime.',
+      });
+    }
+    try {
+      await c.env.AI.run(targetModel, {
+        messages: [{ role: 'user', content: 'ping' }],
+        max_tokens: 4,
+      });
+      const latencyMs = Date.now() - start;
+      await c.env.DB.prepare(
+        `UPDATE provider_connections SET avg_latency_ms = ?, last_error = NULL, consecutive_failures = 0, updated_at = ? WHERE id = ?`
+      )
+        .bind(latencyMs, Date.now(), conn.id)
+        .run();
+      return c.json({
+        ok: true,
+        mode: 'workers-ai',
+        statusCode: 200,
+        latencyMs,
+        model: targetModel,
+        sdkPersona: persona.label,
+        sdkPersonaSlot: persona.slot,
+        message: 'Cloudflare Workers AI env.AI probe OK ($0 / Rp 0).',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.slice(0, 200) : 'Workers AI probe failed';
+      await c.env.DB.prepare(
+        `UPDATE provider_connections SET last_error = ?, updated_at = ? WHERE id = ?`
+      )
+        .bind(msg, Date.now(), conn.id)
+        .run();
+      return c.json({
+        ok: false,
+        mode: 'workers-ai',
+        statusCode: 502,
+        latencyMs: Date.now() - start,
+        model: targetModel,
+        sdkPersona: persona.label,
+        sdkPersonaSlot: persona.slot,
+        message: msg,
+      });
+    }
+  }
+
+  const baseUrl = (
+    conn.baseUrl && conn.baseUrl.trim().length > 0
+      ? conn.baseUrl.trim()
+      : getDefaultBaseUrlForProvider(conn.provider)
+  ).replace(/\/+$/, '');
+
+  const headers: Record<string, string> = {
+    accept: 'application/json',
+    ...persona.headers,
+    ...(creds.extraHeaders ?? {}),
+  };
+  delete headers['x-forwarded-for'];
+  delete headers['x-real-ip'];
+  delete headers['cf-connecting-ip'];
+  delete headers['via'];
+
+  try {
+    let resp: Response;
+    const signal = AbortSignal.timeout(10000);
+
+    if (upstreamProto === 'gemini') {
+      let url = `${baseUrl}/v1beta/models`;
+      if (conn.authType.startsWith('oauth') || conn.authType === 'service_account') {
+        headers['authorization'] = `Bearer ${token}`;
+      } else {
+        url = `${url}?key=${encodeURIComponent(token)}`;
+      }
+      resp = await fetch(url, { method: 'GET', headers, signal });
+    } else if (upstreamProto === 'anthropic-messages') {
+      const url = baseUrl.endsWith('/v1') ? `${baseUrl}/messages` : `${baseUrl}/v1/messages`;
+      headers['content-type'] = 'application/json';
+      headers['anthropic-version'] = '2023-06-01';
+      if (conn.authType.startsWith('oauth') || token.startsWith('sk-ant-oat')) {
+        headers['authorization'] = `Bearer ${token}`;
+      } else {
+        headers['x-api-key'] = token;
+      }
+      resp = await fetch(url, {
+        method: 'POST',
+        headers,
+        signal,
+        body: JSON.stringify({
+          model: targetModel,
+          max_tokens: 1,
+          messages: [{ role: 'user', content: 'hi' }],
+        }),
+      });
+    } else {
+      const effectiveBearer = token && token !== 'bansos-zero-key' ? token : 'unused';
+      if (conn.authType !== 'no_auth' || conn.provider.startsWith('llm7')) {
+        headers['authorization'] = `Bearer ${effectiveBearer}`;
+      }
+      if (conn.provider === 'github-copilot') {
+        headers['editor-version'] = 'vscode/1.97.0';
+        headers['copilot-integration-id'] = 'vscode-chat';
+      } else if (conn.provider === 'openrouter') {
+        headers['http-referer'] = 'https://bansosrouter.workers.dev';
+        headers['x-title'] = 'BansosRouter (100% Free LLM Gateway)';
+      }
+
+      resp = await fetch(`${baseUrl}/models`, { method: 'GET', headers, signal });
+      if (resp.status === 404 || resp.status === 405) {
+        resp = await fetch(`${baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: { ...headers, 'content-type': 'application/json' },
+          signal: AbortSignal.timeout(10000),
+          body: JSON.stringify({
+            model: targetModel,
+            max_tokens: 1,
+            messages: [{ role: 'user', content: 'hi' }],
+          }),
+        });
+      }
+    }
+
+    const latencyMs = Math.max(1, Date.now() - start);
+    if (resp.ok) {
+      await c.env.DB.prepare(
+        `UPDATE provider_connections SET avg_latency_ms = ?, last_error = NULL, consecutive_failures = 0, updated_at = ? WHERE id = ?`
+      )
+        .bind(latencyMs, Date.now(), conn.id)
+        .run();
+      return c.json({
+        ok: true,
+        mode: 'live',
+        statusCode: resp.status,
+        latencyMs,
+        model: targetModel,
+        sdkPersona: persona.label,
+        sdkPersonaSlot: persona.slot,
+        message: `Live probe HTTP ${resp.status} OK (${latencyMs}ms)`,
+      });
+    }
+
+    const errText = (await resp.text().catch(() => `HTTP ${resp.status}`)).slice(0, 200);
+    await c.env.DB.prepare(
+      `UPDATE provider_connections SET last_error = ?, updated_at = ? WHERE id = ?`
+    )
+      .bind(`HTTP ${resp.status}: ${errText}`, Date.now(), conn.id)
+      .run();
+    return c.json({
+      ok: false,
+      mode: 'live',
+      statusCode: resp.status,
+      latencyMs,
+      model: targetModel,
+      sdkPersona: persona.label,
+      sdkPersonaSlot: persona.slot,
+      message: `Upstream HTTP ${resp.status}: ${errText}`,
+    });
+  } catch (err) {
+    const latencyMs = Math.max(1, Date.now() - start);
+    const msg = err instanceof Error ? err.message.slice(0, 200) : 'Network probe failed';
+    await c.env.DB.prepare(
+      `UPDATE provider_connections SET last_error = ?, updated_at = ? WHERE id = ?`
+    )
+      .bind(msg, Date.now(), conn.id)
+      .run();
+    return c.json({
+      ok: false,
+      mode: 'live',
+      statusCode: 502,
+      latencyMs,
+      model: targetModel,
+      sdkPersona: persona.label,
+      sdkPersonaSlot: persona.slot,
+      message: msg,
+    });
+  }
 });
 
 adminRouter.delete('/connections/:id', async (c) => {
@@ -702,6 +1052,164 @@ adminRouter.post('/aliases', async (c) => {
   return c.json({ ok: true, id });
 });
 
+adminRouter.delete('/aliases/:id', async (c) => {
+  const id = c.req.param('id');
+  await c.env.DB.prepare(`DELETE FROM model_aliases WHERE id = ?`).bind(id).run();
+  return c.json({ ok: true });
+});
+
+/**
+ * Global Gateway Settings & Immutable $0 / Rp 0 Lock
+ */
+adminRouter.get('/settings', async (c) => {
+  const rows = await c.env.DB.prepare(
+    `SELECT key, value_json AS valueJson, description, updated_at AS updatedAt FROM settings`
+  ).all<SettingRow>();
+  const settingsMap: Record<string, unknown> = {
+    default_routing_strategy: c.env.DEFAULT_ROUTING_STRATEGY ?? 'thrifty',
+    default_compression_profile: c.env.DEFAULT_COMPRESSION_PROFILE ?? 'balanced',
+    auto_sanitize_output: true,
+    require_api_key: false,
+    zero_cost_lock: true,
+  };
+  for (const row of rows.results) {
+    try {
+      settingsMap[row.key] = JSON.parse(row.valueJson);
+    } catch {
+      settingsMap[row.key] = row.valueJson;
+    }
+  }
+  settingsMap.zero_cost_lock = true;
+  return c.json({ ok: true, settings: settingsMap });
+});
+
+adminRouter.patch('/settings', async (c) => {
+  const body = (await c.req.json()) as {
+    default_routing_strategy?: string;
+    default_compression_profile?: string;
+    auto_sanitize_output?: boolean;
+    require_api_key?: boolean;
+  };
+
+  const now = Date.now();
+  const upserts: Array<{ key: string; val: unknown; desc: string }> = [];
+
+  if (body.default_routing_strategy !== undefined) {
+    if (
+      !ROUTING_STRATEGIES.includes(
+        body.default_routing_strategy as (typeof ROUTING_STRATEGIES)[number]
+      )
+    ) {
+      return c.json(
+        { ok: false, error: `Invalid routing strategy: ${body.default_routing_strategy}` },
+        400
+      );
+    }
+    upserts.push({
+      key: 'default_routing_strategy',
+      val: body.default_routing_strategy,
+      desc: 'Default routing strategy across BansosRouter combos',
+    });
+  }
+
+  if (body.default_compression_profile !== undefined) {
+    if (
+      !COMPRESSION_PROFILES.includes(
+        body.default_compression_profile as (typeof COMPRESSION_PROFILES)[number]
+      )
+    ) {
+      return c.json(
+        { ok: false, error: `Invalid compression profile: ${body.default_compression_profile}` },
+        400
+      );
+    }
+    upserts.push({
+      key: 'default_compression_profile',
+      val: body.default_compression_profile,
+      desc: 'Default 10-layer token compression profile',
+    });
+  }
+
+  if (typeof body.auto_sanitize_output === 'boolean') {
+    upserts.push({
+      key: 'auto_sanitize_output',
+      val: body.auto_sanitize_output,
+      desc: 'Automatically redact secret keys and PII from gateway responses',
+    });
+  }
+
+  if (typeof body.require_api_key === 'boolean') {
+    upserts.push({
+      key: 'require_api_key',
+      val: body.require_api_key,
+      desc: 'Require bansos_live_* client API keys for external gateway calls',
+    });
+  }
+
+  upserts.push({
+    key: 'zero_cost_lock',
+    val: true,
+    desc: 'Immutable $0 / Rp 0 free-tier lock',
+  });
+
+  await c.env.DB.batch(
+    upserts.map((u) =>
+      c.env.DB.prepare(
+        `INSERT OR REPLACE INTO settings (key, value_json, description, updated_at) VALUES (?, ?, ?, ?)`
+      ).bind(u.key, JSON.stringify(u.val), u.desc, now)
+    )
+  );
+
+  return c.json({ ok: true, updated: upserts.length });
+});
+
+/**
+ * Interactive Multi-Protocol Translator Inspector
+ */
+adminRouter.post('/translator/inspect', async (c) => {
+  const body = (await c.req.json()) as {
+    inboundProtocol?: ProtocolFormat;
+    upstreamProtocol?: ProtocolFormat;
+    model?: string;
+    payload?: Record<string, unknown>;
+  };
+
+  const inbound = body.inboundProtocol ?? 'openai-chat';
+  const upstream = body.upstreamProtocol ?? 'anthropic-messages';
+  const payload =
+    body.payload && typeof body.payload === 'object' ? body.payload : {};
+
+  let canonical: CanonicalRequest;
+  if (inbound === 'openai-responses') {
+    canonical = parseOpenAIResponsesRequest(payload);
+  } else if (inbound === 'anthropic-messages') {
+    canonical = parseAnthropicMessagesRequest(payload);
+  } else if (inbound === 'gemini') {
+    canonical = parseGeminiRequest(payload, body.model ?? 'gemini-2.5-flash', false);
+  } else {
+    canonical = parseOpenAIChatRequest(payload);
+  }
+
+  const targetModel = body.model?.trim() || canonical.model || 'gemini-2.5-flash';
+  let upstreamPayload: Record<string, unknown>;
+  if (upstream === 'anthropic-messages') {
+    upstreamPayload = buildAnthropicMessagesUpstreamBody(canonical, targetModel);
+  } else if (upstream === 'gemini') {
+    upstreamPayload = buildGeminiUpstreamBody(canonical);
+  } else {
+    upstreamPayload = buildOpenAIChatUpstreamBody(canonical, targetModel);
+  }
+
+  return c.json({
+    ok: true,
+    inboundProtocol: inbound,
+    upstreamProtocol: upstream,
+    targetModel,
+    canonical,
+    upstreamPayload,
+  });
+});
+
 /**
  * Webhooks CRUD & Test Trigger
  */
@@ -741,8 +1249,8 @@ adminRouter.post('/webhooks', async (c) => {
 adminRouter.post('/webhooks/test', async (c) => {
   await dispatchWebhookEvent(c.env.DB, {
     event: 'test_ping',
-    title: 'FlareRoute Webhook Test Ping',
-    message: 'Non-blocking outbound webhook delivery from Cloudflare Worker verified.',
+    title: 'BansosRouter Webhook Test Ping',
+    message: 'Non-blocking outbound webhook delivery from BansosRouter Worker verified ($0 / Rp 0 Lock).',
   });
   return c.json({ ok: true });
 });
