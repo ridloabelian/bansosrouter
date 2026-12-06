@@ -11,6 +11,7 @@ import { adminRouter } from './routes/admin';
 import { oauthRouter } from './routes/oauth';
 import { mcpRouter, buildA2AAgentCard } from './routes/mcp';
 import { runScheduledMaintenance } from './lib/oauth';
+import { FREE_TIER_CATALOG } from './lib/catalogs';
 
 const app = new Hono<{ Bindings: FlareRouteEnv }>();
 
@@ -39,7 +40,10 @@ app.use(
       'X-BansosRouter-Account-Persona',
       'X-BansosRouter-Cost-USD',
       'X-BansosRouter-Cost-IDR',
+      'X-BansosRouter-Latency-Ms',
       'X-BansosRouter-Tokens-Saved',
+      'X-BansosRouter-Compression-Layers',
+      'X-BansosRouter-Cache',
       'X-FlareRoute-Provider',
       'X-FlareRoute-Model',
       'X-FlareRoute-Strategy',
@@ -75,7 +79,7 @@ app.get('/api/health', (c) => {
         'anthropic-messages-claude-code',
         'google-gemini-v1beta',
       ],
-      freeProvidersCatalog: 24,
+      freeProvidersCatalog: FREE_TIER_CATALOG.length,
       routingStrategies: 19,
       resilienceLayers: 3,
       compressionLayers: 10,

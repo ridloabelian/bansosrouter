@@ -14,7 +14,7 @@ mcpRouter.use('*', async (c, next) => {
     c.req.header('authorization')?.replace(/^Bearer\s+/i, '');
 
   if (!rawToken) {
-    return c.json({ error: 'Unauthorized: Provide Authorization: Bearer fr_live_... or x-admin-token' }, 401);
+    return c.json({ error: 'Unauthorized: Provide Authorization: Bearer bansos_live_... or x-admin-token' }, 401);
   }
 
   if (c.env.ADMIN_PASSWORD) {
@@ -39,33 +39,33 @@ mcpRouter.use('*', async (c, next) => {
 
 const MCP_TOOLS = [
   {
-    name: 'flareroute_status',
+    name: 'bansosrouter_status',
     description:
-      'Get real-time FlareRoute gateway health, provider connections, 3-layer resilience lockouts, and token compression savings.',
+      'Get real-time BansosRouter gateway health ($0 / Rp 0 Lock), provider connections, 3-layer resilience lockouts, and token compression savings.',
     inputSchema: {
       type: 'object',
       properties: {},
     },
   },
   {
-    name: 'flareroute_list_combos',
+    name: 'bansosrouter_list_combos',
     description:
-      'List all virtual auto/* combos and custom routing combos with their active strategy (1 of 19 strategies).',
+      'List all virtual bansos/* & auto/* combos and custom routing combos with their active strategy (1 of 19 strategies).',
     inputSchema: {
       type: 'object',
       properties: {},
     },
   },
   {
-    name: 'flareroute_set_combo_strategy',
+    name: 'bansosrouter_set_combo_strategy',
     description:
-      'Switch the active routing strategy of any combo (e.g., auto, auto/coding) to one of the 19 FlareRoute strategies.',
+      'Switch the active routing strategy of any combo (e.g., bansos/auto, bansos/coding, auto) to one of the 19 BansosRouter strategies.',
     inputSchema: {
       type: 'object',
       properties: {
         comboSlug: {
           type: 'string',
-          description: 'Combo slug such as "auto", "auto/coding", "auto/fast", or custom slug',
+          description: 'Combo slug such as "bansos/auto", "bansos/coding", "bansos/fast", "auto", or custom slug',
         },
         strategy: {
           type: 'string',
@@ -77,7 +77,7 @@ const MCP_TOOLS = [
     },
   },
   {
-    name: 'flareroute_recall_ccr',
+    name: 'bansosrouter_recall_ccr',
     description:
       'Retrieve the full original uncompressed text of an archived Context Control & Recovery block ([CCR:ccr_xxx]) from Cloudflare KV.',
     inputSchema: {
@@ -92,7 +92,7 @@ const MCP_TOOLS = [
     },
   },
   {
-    name: 'flareroute_clear_lockouts',
+    name: 'bansosrouter_clear_lockouts',
     description:
       'Clear all active Layer 1 circuit breakers, Layer 2 connection cooldowns, and Layer 3 per-model lockouts in Cloudflare KV.',
     inputSchema: {
@@ -113,8 +113,8 @@ mcpRouter.get('/stream', (c) => {
       controller.enqueue(
         encoder.encode(
           `event: ready\ndata: ${JSON.stringify({
-            server: 'flareroute-mcp',
-            version: c.env.FLAREROUTE_VERSION ?? '1.0.0',
+            server: 'bansosrouter-mcp',
+            version: c.env.FLAREROUTE_VERSION ?? '1.0.0-bansos',
             toolsCount: MCP_TOOLS.length,
           })}\n\n`
         )
@@ -156,8 +156,8 @@ mcpRouter.post('/stream', async (c) => {
           tools: { listChanged: false },
         },
         serverInfo: {
-          name: 'flareroute-cloudflare-mcp',
-          version: c.env.FLAREROUTE_VERSION ?? '1.0.0',
+          name: 'bansosrouter-cloudflare-mcp',
+          version: c.env.FLAREROUTE_VERSION ?? '1.0.0-bansos',
         },
       },
     });
@@ -180,7 +180,7 @@ mcpRouter.post('/stream', async (c) => {
         ? (body.params.arguments as Record<string, unknown>)
         : {};
 
-    if (toolName === 'flareroute_status') {
+    if (toolName === 'bansosrouter_status' || toolName === 'flareroute_status') {
       const [conns, resilience, savingsRow] = await Promise.all([
         c.env.DB.prepare(
           `SELECT id, name, provider, tier, status, tokens_used_today AS tokensUsedToday,
@@ -221,7 +221,7 @@ mcpRouter.post('/stream', async (c) => {
       });
     }
 
-    if (toolName === 'flareroute_list_combos') {
+    if (toolName === 'bansosrouter_list_combos' || toolName === 'flareroute_list_combos') {
       const combosRes = await c.env.DB.prepare(
         `SELECT id, slug, name, description, strategy, compression_profile AS compressionProfile, is_active AS isActive
          FROM combos ORDER BY is_system DESC, slug ASC`
@@ -241,7 +241,7 @@ mcpRouter.post('/stream', async (c) => {
       });
     }
 
-    if (toolName === 'flareroute_set_combo_strategy') {
+    if (toolName === 'bansosrouter_set_combo_strategy' || toolName === 'flareroute_set_combo_strategy') {
       const slug = typeof args.comboSlug === 'string' ? args.comboSlug : 'auto';
       const strategy = typeof args.strategy === 'string' ? args.strategy : 'p2c';
 
@@ -271,7 +271,7 @@ mcpRouter.post('/stream', async (c) => {
       });
     }
 
-    if (toolName === 'flareroute_recall_ccr') {
+    if (toolName === 'bansosrouter_recall_ccr' || toolName === 'flareroute_recall_ccr') {
       const ccrId = typeof args.ccrId === 'string' ? args.ccrId : '';
       const entry = await retrieveFromCcr(c.env.FLAREROUTE_KV, ccrId);
       return c.json({
@@ -290,7 +290,7 @@ mcpRouter.post('/stream', async (c) => {
       });
     }
 
-    if (toolName === 'flareroute_clear_lockouts') {
+    if (toolName === 'bansosrouter_clear_lockouts' || toolName === 'flareroute_clear_lockouts') {
       const [cb, cd, lk] = await Promise.all([
         c.env.FLAREROUTE_KV.list({ prefix: 'cb:provider:' }),
         c.env.FLAREROUTE_KV.list({ prefix: 'cd:conn:' }),
@@ -327,11 +327,11 @@ mcpRouter.post('/stream', async (c) => {
 /**
  * Build A2A (`/.well-known/agent.json`) Discovery Card
  */
-export function buildA2AAgentCard(origin: string, version = '1.0.0'): Record<string, unknown> {
+export function buildA2AAgentCard(origin: string, version = '1.0.0-bansos'): Record<string, unknown> {
   return {
-    name: 'FlareRoute Cloudflare-Native AI Gateway',
+    name: 'BansosRouter 100% Free-Tier ($0 / Rp 0 Lock) AI Gateway',
     description:
-      '100% Serverless Multi-Account OAuth AI Router, 19-Strategy Load Balancer, 3-Layer Resilience Engine & 10-Layer Token Optimizer on Cloudflare Workers + D1 + KV.',
+      '100% Free-Tier ($0 / Rp 0 Lock) Multi-Account OAuth & Bansos AI Router, 19-Strategy Load Balancer, 3-Layer Resilience Engine & 10-Layer Token Optimizer on Cloudflare Workers + D1 + KV.',
     url: origin,
     version,
     protocol: 'a2a/1.0',

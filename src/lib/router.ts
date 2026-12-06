@@ -1,8 +1,9 @@
-import type {
-  D1Database,
-  KVNamespace,
-  RoutingStrategy,
-  ComboCandidate,
+import {
+  ROUTING_STRATEGIES,
+  type D1Database,
+  type KVNamespace,
+  type RoutingStrategy,
+  type ComboCandidate,
 } from '../types/env';
 import type { ProviderConnectionRow, ComboRow, ModelAliasRow } from '../db/schema';
 import { checkCandidateResilience } from './resilience';
@@ -212,7 +213,7 @@ export async function resolveRoute(
               supported_models_json AS supportedModelsJson, metadata_json AS metadataJson,
               last_used_at AS lastUsedAt, last_error AS lastError, created_at AS createdAt, updated_at AS updatedAt
        FROM provider_connections
-       WHERE status != 'disabled'
+       WHERE status NOT IN ('disabled', 'paused')
        ORDER BY priority ASC, avg_latency_ms ASC`
     )
     .all<ProviderConnectionRow>();
@@ -220,10 +221,15 @@ export async function resolveRoute(
   const allConnections = connectionsResult.results;
 
   // Determine effective strategy
-  let strategy: RoutingStrategy =
-    (comboRow?.strategy as RoutingStrategy | undefined) ??
-    (ctx.preferredStrategy as RoutingStrategy | undefined) ??
+  const rawStrategyCandidate =
+    comboRow?.strategy ??
+    ctx.preferredStrategy ??
     'thrifty';
+  let strategy: RoutingStrategy = ROUTING_STRATEGIES.includes(
+    rawStrategyCandidate as RoutingStrategy
+  )
+    ? (rawStrategyCandidate as RoutingStrategy)
+    : 'thrifty';
 
   if (targetModelOrCombo === 'auto/coding' || targetModelOrCombo === 'bansos/coding')
     strategy = 'cache-optimized';
@@ -358,7 +364,7 @@ export async function resolveRoute(
 
   if (activePool.length === 0) {
     throw new Error(
-      'No provider connections configured. Add an API Key, Free-Tier provider, or OAuth account in the FlareRoute Dashboard (/dashboard).'
+      'No provider connections configured. Add an API Key, Free-Tier provider, or OAuth account in the BansosRouter Dashboard.'
     );
   }
 

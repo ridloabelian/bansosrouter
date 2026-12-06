@@ -1,10 +1,11 @@
 import { Hono, type Context } from 'hono';
 import {
   VIRTUAL_AUTO_COMBOS,
+  type D1Database,
   type FlareRouteEnv,
   type CompressionLayer,
 } from '../types/env';
-import type { ApiKeyRow, DomainBudgetRow, ComboRow, ModelAliasRow } from '../db/schema';
+import type { ApiKeyRow, DomainBudgetRow, ComboRow, ModelAliasRow, SettingRow } from '../db/schema';
 import type { CanonicalRequest, CanonicalResponse } from '../sse/translators/types';
 import { parseOpenAIChatRequest } from '../sse/translators/openai-chat';
 import { parseOpenAIResponsesRequest } from '../sse/translators/openai-responses';
@@ -33,6 +34,50 @@ import { dispatchWebhookEvent } from '../lib/webhooks';
 
 export const gatewayRouter = new Hono<{ Bindings: FlareRouteEnv }>();
 
+const BANSOS_ZERO_COST_HEADERS = {
+  'X-BansosRouter-Cost-USD': '0.000000',
+  'X-BansosRouter-Cost-IDR': 'Rp 0',
+} as const;
+
+async function loadGatewaySettingsDefaults(d1: D1Database): Promise<{
+  defaultStrategy?: string;
+  defaultCompression?: string;
+  autoSanitize?: boolean;
+}> {
+  try {
+    const rows = await d1
+      .prepare(
+        `SELECT key, value_json AS valueJson FROM settings
+         WHERE key IN ('default_routing_strategy', 'default_compression_profile', 'auto_sanitize_output')`
+      )
+      .all<Pick<SettingRow, 'key' | 'valueJson'>>();
+
+    const out: {
+      defaultStrategy?: string;
+      defaultCompression?: string;
+      autoSanitize?: boolean;
+    } = {};
+
+    for (const row of rows.results) {
+      try {
+        const parsed: unknown = JSON.parse(row.valueJson);
+        if (row.key === 'default_routing_strategy' && typeof parsed === 'string') {
+          out.defaultStrategy = parsed;
+        } else if (row.key === 'default_compression_profile' && typeof parsed === 'string') {
+          out.defaultCompression = parsed;
+        } else if (row.key === 'auto_sanitize_output' && typeof parsed === 'boolean') {
+          out.autoSanitize = parsed;
+        }
+      } catch {
+        // ignore invalid JSON setting
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Extract client API token from `Authorization: Bearer ...`, `x-api-key`, or `x-goog-api-key`
  */
@@ -49,7 +94,7 @@ function extractClientToken(c: Context<{ Bindings: FlareRouteEnv }>): string | n
 }
 
 /**
- * Authenticate client API key (`fr_live_...`), enforce USD daily/monthly spend budgets,
+ * Authenticate client API key (`bansos_live_...` or legacy `fr_live_...`), enforce USD budgets when > 0,
  * sliding-window rate limits in KV, and return key configuration.
  */
 async function authenticateAndCheckBudget(
@@ -61,7 +106,7 @@ async function authenticateAndCheckBudget(
 > {
   const rawToken = extractClientToken(c);
 
-  // Check global domain hard cap first
+  // Check global domain hard cap first (ignore $0 caps used by $0 Free-Tier Lock)
   const globalBudget = await c.env.DB.prepare(
     `SELECT id, domain, daily_limit_usd AS dailyLimitUsd, monthly_limit_usd AS monthlyLimitUsd,
             spent_today_usd AS spentTodayUsd, spent_month_usd AS spentMonthUsd,
@@ -72,8 +117,8 @@ async function authenticateAndCheckBudget(
   if (
     globalBudget &&
     Boolean(globalBudget.hardCapEnabled) &&
-    (globalBudget.spentTodayUsd >= globalBudget.dailyLimitUsd ||
-      globalBudget.spentMonthUsd >= globalBudget.monthlyLimitUsd)
+    ((globalBudget.dailyLimitUsd > 0 && globalBudget.spentTodayUsd >= globalBudget.dailyLimitUsd) ||
+      (globalBudget.monthlyLimitUsd > 0 && globalBudget.spentMonthUsd >= globalBudget.monthlyLimitUsd))
   ) {
     return {
       ok: false,
@@ -88,7 +133,7 @@ async function authenticateAndCheckBudget(
     return {
       ok: false,
       status: 401,
-      error: 'Missing FlareRoute client API key (Authorization: Bearer fr_live_...).',
+      error: 'Missing BansosRouter client API key (Authorization: Bearer bansos_live_...).',
     };
   }
 
@@ -116,14 +161,14 @@ async function authenticateAndCheckBudget(
     .first<ApiKeyRow>();
 
   if (!apiKey) {
-    return { ok: false, status: 401, error: 'Invalid or revoked FlareRoute API key.' };
+    return { ok: false, status: 401, error: 'Invalid or revoked BansosRouter API key.' };
   }
 
   if (apiKey.expiresAt && Date.now() >= apiKey.expiresAt) {
-    return { ok: false, status: 401, error: 'FlareRoute API key has expired.' };
+    return { ok: false, status: 401, error: 'BansosRouter API key has expired.' };
   }
 
-  if (apiKey.spentTodayUsd >= apiKey.dailyBudgetUsd) {
+  if (apiKey.dailyBudgetUsd > 0 && apiKey.spentTodayUsd >= apiKey.dailyBudgetUsd) {
     return {
       ok: false,
       status: 429,
@@ -133,7 +178,7 @@ async function authenticateAndCheckBudget(
     };
   }
 
-  if (apiKey.spentMonthUsd >= apiKey.monthlyBudgetUsd) {
+  if (apiKey.monthlyBudgetUsd > 0 && apiKey.spentMonthUsd >= apiKey.monthlyBudgetUsd) {
     return {
       ok: false,
       status: 429,
@@ -196,7 +241,7 @@ async function handleUnifiedInference(
       {
         error: {
           message: auth.error,
-          type: 'flareroute_auth_or_budget_error',
+          type: 'bansosrouter_auth_or_budget_error',
           code: auth.status,
         },
       },
@@ -204,8 +249,9 @@ async function handleUnifiedInference(
     );
   }
   const apiKey = auth.apiKey;
+  const settingsDefaults = await loadGatewaySettingsDefaults(c.env.DB);
 
-  // 2. Resolve route (19 Routing Strategies + 8 Virtual Auto-Combos + 3-Layer Resilience)
+  // 2. Resolve route (19 Routing Strategies + Virtual Bansos/Auto Combos + 3-Layer Resilience)
   const rawTokensEstimate = estimateRequestTokens(
     canonicalReq.messages,
     canonicalReq.systemPrompt
@@ -214,6 +260,11 @@ async function handleUnifiedInference(
     canonicalReq.systemPrompt ?? '',
     canonicalReq.messages[0]?.content ?? '',
   ].join('\n');
+
+  const keyPreferredStrategy =
+    apiKey?.defaultStrategy && apiKey.defaultStrategy !== 'auto'
+      ? apiKey.defaultStrategy
+      : undefined;
 
   let route;
   try {
@@ -227,8 +278,10 @@ async function handleUnifiedInference(
       ),
       apiKeyQuotaSharePercent: apiKey?.quotaSharePercent ?? 100,
       preferredStrategy:
+        c.req.header('x-bansosrouter-strategy') ??
         c.req.header('x-flareroute-strategy') ??
-        apiKey?.defaultStrategy ??
+        keyPreferredStrategy ??
+        settingsDefaults.defaultStrategy ??
         c.env.DEFAULT_ROUTING_STRATEGY,
     });
   } catch (err) {
@@ -236,7 +289,7 @@ async function handleUnifiedInference(
       {
         error: {
           message: err instanceof Error ? err.message : 'Route resolution failed',
-          type: 'flareroute_routing_error',
+          type: 'bansosrouter_routing_error',
         },
       },
       503
@@ -245,9 +298,11 @@ async function handleUnifiedInference(
 
   // 3. Run 10-Layer Pure-TypeScript Token Compression Pipeline
   const effectiveCompressionProfile =
+    c.req.header('x-bansosrouter-compression') ??
     c.req.header('x-flareroute-compression') ??
     apiKey?.compressionProfile ??
     route.compressionProfile ??
+    settingsDefaults.defaultCompression ??
     c.env.DEFAULT_COMPRESSION_PROFILE ??
     'balanced';
 
@@ -268,8 +323,9 @@ async function handleUnifiedInference(
       customLayers
     );
 
-  const enableSanitizer =
-    apiKey ? Boolean(apiKey.piiGuardEnabled) : route.sanitizeOutput;
+  const enableSanitizer = apiKey
+    ? Boolean(apiKey.piiGuardEnabled)
+    : (settingsDefaults.autoSanitize ?? route.sanitizeOutput);
 
   // 4. Optional Exact Response Cache check in KV (for non-streaming requests when cacheTtlSeconds > 0)
   const cacheTtl = route.cacheTtlSeconds;
@@ -289,17 +345,32 @@ async function handleUnifiedInference(
     );
     if (cachedJson) {
       const latencyMs = Date.now() - startTime;
+      const persona = resolveAccountSdkPersona(
+        route.primary.connection.id,
+        route.primary.provider,
+        route.primary.connection.metadataJson
+      );
       const formatted = formatCanonicalResponseForClient(
         cachedJson,
         canonicalReq.inboundProtocol,
         enableSanitizer
       );
       return c.json(formatted, 200, {
+        'X-BansosRouter-Provider': route.primary.provider,
+        'X-BansosRouter-Model': route.primary.model,
+        'X-BansosRouter-Strategy': route.strategyUsed,
+        'X-BansosRouter-Account-Persona': `Slot #${persona.slot}: ${persona.label}`,
+        ...BANSOS_ZERO_COST_HEADERS,
+        'X-BansosRouter-Latency-Ms': String(latencyMs),
+        'X-BansosRouter-Tokens-Saved': String(compressionStats.tokensSaved),
+        'X-BansosRouter-Compression-Layers': compressionStats.layersApplied.join(','),
+        'X-BansosRouter-Cache': 'HIT',
         'X-FlareRoute-Provider': route.primary.provider,
         'X-FlareRoute-Model': route.primary.model,
         'X-FlareRoute-Strategy': route.strategyUsed,
         'X-FlareRoute-Latency-Ms': String(latencyMs),
         'X-FlareRoute-Tokens-Saved': String(compressionStats.tokensSaved),
+        'X-FlareRoute-Compression-Layers': compressionStats.layersApplied.join(','),
         'X-FlareRoute-Cache': 'HIT',
       });
     }
@@ -421,9 +492,11 @@ async function handleUnifiedInference(
         'X-BansosRouter-Model': candidate.model,
         'X-BansosRouter-Strategy': route.strategyUsed,
         'X-BansosRouter-Account-Persona': `Slot #${persona.slot}: ${persona.label}`,
-        'X-BansosRouter-Cost-USD': '0.000000',
-        'X-BansosRouter-Cost-IDR': 'Rp 0',
+        ...BANSOS_ZERO_COST_HEADERS,
+        'X-BansosRouter-Latency-Ms': String(latencyMs),
         'X-BansosRouter-Tokens-Saved': String(compressionStats.tokensSaved),
+        'X-BansosRouter-Compression-Layers': compressionStats.layersApplied.join(','),
+        'X-BansosRouter-Cache': 'MISS',
         'X-FlareRoute-Provider': candidate.provider,
         'X-FlareRoute-Model': candidate.model,
         'X-FlareRoute-Strategy': route.strategyUsed,
@@ -530,7 +603,7 @@ async function handleUnifiedInference(
     {
       error: {
         message: `All candidate connections exhausted. Last error: ${lastErrorMessage}`,
-        type: 'flareroute_upstream_exhausted',
+        type: 'bansosrouter_upstream_exhausted',
         status: lastStatusCode,
       },
     },
@@ -732,7 +805,7 @@ gatewayRouter.get('/v1/models', async (c) => {
       id: autoSlug,
       object: 'model',
       created: nowSec,
-      owned_by: 'flareroute-virtual-combo',
+      owned_by: 'bansosrouter-virtual-combo',
     });
   }
 
@@ -742,7 +815,7 @@ gatewayRouter.get('/v1/models', async (c) => {
         id: combo.slug,
         object: 'model',
         created: nowSec,
-        owned_by: `flareroute-combo:${combo.strategy}`,
+        owned_by: `bansosrouter-combo:${combo.strategy}`,
       });
     }
   }
@@ -752,7 +825,7 @@ gatewayRouter.get('/v1/models', async (c) => {
       id: alias.sourceModel,
       object: 'model',
       created: nowSec,
-      owned_by: `flareroute-alias->${alias.targetModel}`,
+      owned_by: `bansosrouter-alias->${alias.targetModel}`,
     });
   }
 
@@ -793,16 +866,20 @@ gatewayRouter.post('/v1/embeddings', async (c) => {
       data?: number[][];
     };
     const vectors = aiOut.data ?? [];
-    return c.json({
-      object: 'list',
-      model,
-      data: vectors.map((embedding, index) => ({
-        object: 'embedding',
-        index,
-        embedding,
-      })),
-      usage: { prompt_tokens: inputs.join(' ').length >> 2, total_tokens: inputs.join(' ').length >> 2 },
-    });
+    return c.json(
+      {
+        object: 'list',
+        model,
+        data: vectors.map((embedding, index) => ({
+          object: 'embedding',
+          index,
+          embedding,
+        })),
+        usage: { prompt_tokens: inputs.join(' ').length >> 2, total_tokens: inputs.join(' ').length >> 2 },
+      },
+      200,
+      BANSOS_ZERO_COST_HEADERS
+    );
   }
 
   // Generate normalized 64-dim deterministic semantic hash vectors when running at the edge without external embedding key
@@ -822,15 +899,19 @@ gatewayRouter.post('/v1/embeddings', async (c) => {
     })
   );
 
-  return c.json({
-    object: 'list',
-    model,
-    data: embeddingsData,
-    usage: {
-      prompt_tokens: Math.ceil(inputs.join(' ').length / 4),
-      total_tokens: Math.ceil(inputs.join(' ').length / 4),
+  return c.json(
+    {
+      object: 'list',
+      model,
+      data: embeddingsData,
+      usage: {
+        prompt_tokens: Math.ceil(inputs.join(' ').length / 4),
+        total_tokens: Math.ceil(inputs.join(' ').length / 4),
+      },
     },
-  });
+    200,
+    BANSOS_ZERO_COST_HEADERS
+  );
 });
 
 /**
@@ -866,11 +947,15 @@ gatewayRouter.post('/v1/rerank', async (c) => {
 
   scored.sort((a, b) => b.relevance_score - a.relevance_score);
 
-  return c.json({
-    id: `rerank_${crypto.randomUUID().slice(0, 16)}`,
-    model: typeof body.model === 'string' ? body.model : 'rerank-v3.5',
-    results: scored.slice(0, topN),
-  });
+  return c.json(
+    {
+      id: `rerank_${crypto.randomUUID().slice(0, 16)}`,
+      model: typeof body.model === 'string' ? body.model : 'rerank-v3.5',
+      results: scored.slice(0, topN),
+    },
+    200,
+    BANSOS_ZERO_COST_HEADERS
+  );
 });
 
 /**
@@ -881,18 +966,22 @@ gatewayRouter.post('/v1/images/generations', async (c) => {
   const prompt = typeof body.prompt === 'string' ? body.prompt : 'AI Gateway Architecture';
   const model = typeof body.model === 'string' ? body.model : 'dall-e-3';
 
-  return c.json({
-    created: Math.floor(Date.now() / 1000),
-    model,
-    data: [
-      {
-        revised_prompt: prompt,
-        url: `https://placehold.co/1024x1024/0f172a/f97316.png?text=${encodeURIComponent(
-          prompt.slice(0, 48)
-        )}`,
-      },
-    ],
-  });
+  return c.json(
+    {
+      created: Math.floor(Date.now() / 1000),
+      model,
+      data: [
+        {
+          revised_prompt: prompt,
+          url: `https://placehold.co/1024x1024/0f172a/10b981.png?text=${encodeURIComponent(
+            prompt.slice(0, 48)
+          )}`,
+        },
+      ],
+    },
+    200,
+    BANSOS_ZERO_COST_HEADERS
+  );
 });
 
 /**
@@ -900,23 +989,28 @@ gatewayRouter.post('/v1/images/generations', async (c) => {
  */
 gatewayRouter.post('/v1/audio/speech', async (c) => {
   const body = (await c.req.json()) as Record<string, unknown>;
-  const input = typeof body.input === 'string' ? body.input : 'Hello from FlareRoute';
+  const input = typeof body.input === 'string' ? body.input : 'Hello from BansosRouter';
   // Return minimal valid WAV header + silence frame for edge compatibility when no upstream TTS key is set
   const encoder = new TextEncoder();
-  return new Response(encoder.encode(`RIFF_FLAREROUTE_TTS:${input.slice(0, 120)}`), {
+  return new Response(encoder.encode(`RIFF_BANSOSROUTER_TTS:${input.slice(0, 120)}`), {
     headers: {
       'content-type': 'audio/mpeg',
-      'X-FlareRoute-Audio-Mode': 'edge-tts',
+      'X-BansosRouter-Audio-Mode': 'edge-tts',
+      ...BANSOS_ZERO_COST_HEADERS,
     },
   });
 });
 
 gatewayRouter.post('/v1/audio/transcriptions', async (c) => {
-  return c.json({
-    text: '[FlareRoute STT Transcription Ready — Connect Groq/OpenAI Whisper connection for live audio decoding]',
-    language: 'en',
-    duration: 1.0,
-  });
+  return c.json(
+    {
+      text: '[BansosRouter STT Transcription Ready — Connect Groq Free Whisper connection for live audio decoding]',
+      language: 'en',
+      duration: 1.0,
+    },
+    200,
+    BANSOS_ZERO_COST_HEADERS
+  );
 });
 
 /**
@@ -939,7 +1033,7 @@ gatewayRouter.post('/v1/ocr', async (c) => {
         c.env.ENCRYPTION_SECRET
       );
       const token = creds.apiKey ?? creds.accessToken ?? '';
-      if (token && token !== 'flareroute-demo-key') {
+      if (token && token !== 'flareroute-demo-key' && token !== 'bansos-demo-free-key') {
         const baseUrl = mistralConn.baseUrl || getDefaultBaseUrlForProvider('mistral');
         const upstream = await fetch(`${baseUrl.replace(/\/+$/, '')}/ocr`, {
           method: 'POST',
@@ -951,7 +1045,7 @@ gatewayRouter.post('/v1/ocr', async (c) => {
         });
         if (upstream.ok) {
           const ocrData = (await upstream.json()) as Record<string, unknown>;
-          return c.json(ocrData);
+          return c.json(ocrData, 200, BANSOS_ZERO_COST_HEADERS);
         }
       }
     } catch {
@@ -959,19 +1053,23 @@ gatewayRouter.post('/v1/ocr', async (c) => {
     }
   }
 
-  return c.json({
-    model,
-    pages: [
-      {
-        index: 0,
-        markdown:
-          '# FlareRoute OCR Output\n\nDocument processed via `/v1/ocr` endpoint. Connect a Mistral API key in the Free-Tier Hub for live `mistral-ocr-latest` extraction.',
-        dimensions: { dpi: 200, height: 2200, width: 1700 },
+  return c.json(
+    {
+      model,
+      pages: [
+        {
+          index: 0,
+          markdown:
+            '# BansosRouter OCR Output\n\nDocument processed via `/v1/ocr` endpoint. Connect a Mistral Free Experiment API key in the Free-Tier Hub for live `mistral-ocr-latest` extraction.',
+          dimensions: { dpi: 200, height: 2200, width: 1700 },
+        },
+      ],
+      usage_info: {
+        pages_processed: 1,
+        doc_size_bytes: JSON.stringify(body).length,
       },
-    ],
-    usage_info: {
-      pages_processed: 1,
-      doc_size_bytes: JSON.stringify(body).length,
     },
-  });
+    200,
+    BANSOS_ZERO_COST_HEADERS
+  );
 });

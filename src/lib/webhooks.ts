@@ -61,7 +61,7 @@ export async function dispatchWebhookEvent(
         let bodyObj: Record<string, unknown>;
         if (hook.type === 'discord') {
           bodyObj = {
-            username: 'FlareRoute Gateway',
+            username: 'BansosRouter Gateway',
             embeds: [
               {
                 title: `⚡ ${payload.title}`,
@@ -73,15 +73,15 @@ export async function dispatchWebhookEvent(
           };
         } else if (hook.type === 'slack') {
           bodyObj = {
-            text: `*⚡ [FlareRoute] ${payload.title}*\n${payload.message}`,
+            text: `*⚡ [BansosRouter] ${payload.title}*\n${payload.message}`,
           };
         } else if (hook.type === 'telegram') {
           bodyObj = {
-            text: `⚡ [FlareRoute] ${payload.title}\n\n${payload.message}`,
+            text: `⚡ [BansosRouter] ${payload.title}\n\n${payload.message}`,
           };
         } else {
           bodyObj = {
-            source: 'flareroute',
+            source: 'bansosrouter',
             timestamp: now,
             ...payload,
           };
@@ -91,7 +91,7 @@ export async function dispatchWebhookEvent(
           'content-type': 'application/json',
         };
         if (hook.secretHeader) {
-          headers['x-flareroute-signature'] = hook.secretHeader;
+          headers['x-bansosrouter-signature'] = hook.secretHeader;
         }
 
         const resp = await fetch(hook.targetUrl, {

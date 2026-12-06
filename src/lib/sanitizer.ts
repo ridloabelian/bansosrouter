@@ -25,7 +25,12 @@ const SECRET_PATTERNS: Array<{ name: string; regex: RegExp; replacement: string 
     replacement: '[REDACTED:GOOGLE_API_KEY]',
   },
   {
-    name: 'FlareRoute Client Key',
+    name: 'BansosRouter Client Key',
+    regex: /\bbansos_live_[A-Za-z0-9_-]{16,}\b/g,
+    replacement: '[REDACTED:BANSOSROUTER_KEY]',
+  },
+  {
+    name: 'Legacy Client Key',
     regex: /\bfr_live_[A-Za-z0-9_-]{16,}\b/g,
     replacement: '[REDACTED:FLAREROUTE_KEY]',
   },
