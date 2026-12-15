@@ -204,7 +204,7 @@ export const DecryptedCredentialsSchema = z.object({
   privateKeyPem: z.string().optional(),
   copilotToken: z.string().optional(),
   copilotExpiresAt: z.number().optional(),
-  extraHeaders: z.record(z.string()).optional(),
+  extraHeaders: z.record(z.string(), z.string()).optional(),
 });
 
 export type DecryptedCredentials = z.infer<typeof DecryptedCredentialsSchema>;
