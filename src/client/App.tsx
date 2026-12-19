@@ -457,6 +457,9 @@ export function App(): React.ReactElement {
   const [settingStrategy, setSettingStrategy] = useState<string>('thrifty');
   const [settingCompression, setSettingCompression] = useState<string>('balanced');
   const [settingSanitize, setSettingSanitize] = useState<boolean>(true);
+  const [settingInboundDlp, setSettingInboundDlp] = useState<'off' | 'redact' | 'block'>('redact');
+  const [quickHarness, setQuickHarness] = useState<'claude-code' | 'opencode' | 'codex' | 'cline'>('claude-code');
+  const [quickCombo, setQuickCombo] = useState<string>('bansos/coding');
   const [settingsSaving, setSettingsSaving] = useState<boolean>(false);
   const [aliasSource, setAliasSource] = useState<string>('');
   const [aliasTarget, setAliasTarget] = useState<string>('bansos/coding');
@@ -505,6 +508,13 @@ export function App(): React.ReactElement {
           }
           if (typeof json.settings.auto_sanitize_output === 'boolean') {
             setSettingSanitize(json.settings.auto_sanitize_output);
+          }
+          if (
+            json.settings.inbound_dlp_mode === 'off' ||
+            json.settings.inbound_dlp_mode === 'redact' ||
+            json.settings.inbound_dlp_mode === 'block'
+          ) {
+            setSettingInboundDlp(json.settings.inbound_dlp_mode);
           }
           if (typeof json.settings.require_api_key === 'boolean') {
             setRequireApiKey(json.settings.require_api_key);
@@ -1098,6 +1108,7 @@ export function App(): React.ReactElement {
           default_routing_strategy: settingStrategy,
           default_compression_profile: settingCompression,
           auto_sanitize_output: settingSanitize,
+          inbound_dlp_mode: settingInboundDlp,
           require_api_key: overrideRequireKey ?? requireApiKey,
         }),
       });
@@ -1711,6 +1722,86 @@ export function App(): React.ReactElement {
                       })}
                     </div>
                   )}
+                </Card>
+
+                {/* Quick Connect Harness (CLI) Card */}
+                <Card
+                  title="Quick Connect Harness (CLI)"
+                  subtitle="Auto-wire Claude Code, OpenCode, Codex CLI, or Cline in one command with automatic backup and --undo"
+                  icon="terminal"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+                    <div>
+                      <label className="text-xs font-medium text-text-muted mb-1 block">
+                        Coding Harness
+                      </label>
+                      <select
+                        value={quickHarness}
+                        onChange={(e) =>
+                          setQuickHarness(
+                            e.target.value as 'claude-code' | 'opencode' | 'codex' | 'cline'
+                          )
+                        }
+                        className="w-full py-2 px-3 text-sm bg-bg border border-border rounded-lg text-text-main"
+                      >
+                        <option value="claude-code">Claude Code (Tiered Haiku/Sonnet/Opus)</option>
+                        <option value="opencode">OpenCode (7 bansos/* Virtual Combos)</option>
+                        <option value="codex">Codex CLI (OpenAI Responses API)</option>
+                        <option value="cline">Cline / Roo Code (OpenAI Compatible)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium text-text-muted mb-1 block">
+                        Default Virtual Combo
+                      </label>
+                      <select
+                        value={quickCombo}
+                        onChange={(e) => setQuickCombo(e.target.value)}
+                        className="w-full py-2 px-3 text-sm bg-bg border border-border rounded-lg text-text-main"
+                      >
+                        <option value="bansos/coding">bansos/coding (Coding Agents)</option>
+                        <option value="bansos/auto">bansos/auto (Reset-Aware Pool)</option>
+                        <option value="bansos/no-cc">bansos/no-cc (100% No Credit Card)</option>
+                        <option value="bansos/reasoning">bansos/reasoning (DeepSeek-R1 / Pro)</option>
+                        <option value="bansos/fast">bansos/fast (&lt;80ms Groq / Cerebras)</option>
+                        <option value="bansos/million-context">bansos/million-context (1M Context)</option>
+                        <option value="bansos/indo">bansos/indo (Sahabat-AI / SEA-LION)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {(() => {
+                    const keyPlaceholder = createdRawKey || 'bansos_live_YOUR_KEY';
+                    const setupCmd = `npx bansosrouter-cli setup ${quickHarness} --url ${baseUrlOrigin} --key ${keyPlaceholder} --combo ${quickCombo}`;
+                    const doctorCmd = `npx bansosrouter-cli doctor --url ${baseUrlOrigin} --key ${keyPlaceholder}`;
+                    return (
+                      <div className="space-y-2">
+                        <div className="p-3 rounded-lg bg-surface/70 border border-border/60 flex items-center justify-between gap-3">
+                          <code className="text-xs font-mono text-primary break-all">{setupCmd}</code>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            icon="content_copy"
+                            onClick={() => copyText(setupCmd, `Copied ${quickHarness} setup command!`)}
+                          >
+                            Copy
+                          </Button>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
+                          <span>
+                            Add <code>--dry-run</code> to preview or <code>--undo</code> to restore backup.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => copyText(doctorCmd, 'Copied doctor command!')}
+                            className="text-primary hover:underline font-mono"
+                          >
+                            Copy doctor check
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </Card>
               </div>
             )}
@@ -3542,6 +3633,22 @@ export function App(): React.ReactElement {
                             {cp}
                           </option>
                         ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium text-text-muted mb-1 block">
+                        Inbound Request DLP Guard
+                      </label>
+                      <select
+                        value={settingInboundDlp}
+                        onChange={(e) =>
+                          setSettingInboundDlp(e.target.value as 'off' | 'redact' | 'block')
+                        }
+                        className="w-full py-2 px-3 text-sm bg-bg border border-border rounded-lg text-text-main"
+                      >
+                        <option value="redact">redact (Mask secrets before upstream egress)</option>
+                        <option value="block">block (Reject HTTP 422 on leaked secrets)</option>
+                        <option value="off">off (Disable inbound secret scanning)</option>
                       </select>
                     </div>
                   </div>
