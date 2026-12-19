@@ -302,6 +302,7 @@ export class MockD1Database implements D1Database {
           'default_routing_strategy',
           'default_compression_profile',
           'auto_sanitize_output',
+          'inbound_dlp_mode',
         ]);
         return this.settings.filter((s) => allowed.has(s.key)).map((s) => ({ ...s }));
       }

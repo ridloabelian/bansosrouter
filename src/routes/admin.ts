@@ -3,6 +3,7 @@ import {
   ROUTING_STRATEGIES,
   COMPRESSION_LAYERS,
   COMPRESSION_PROFILES,
+  DLP_MODES,
   VIRTUAL_AUTO_COMBOS,
   type FlareRouteEnv,
   type CompressionLayer,
@@ -212,6 +213,7 @@ adminRouter.get('/overview', async (c) => {
     default_routing_strategy: c.env.DEFAULT_ROUTING_STRATEGY ?? 'thrifty',
     default_compression_profile: c.env.DEFAULT_COMPRESSION_PROFILE ?? 'balanced',
     auto_sanitize_output: true,
+    inbound_dlp_mode: c.env.DEFAULT_INBOUND_DLP_MODE ?? 'redact',
     require_api_key: false,
     zero_cost_lock: true,
   };
@@ -1069,6 +1071,7 @@ adminRouter.get('/settings', async (c) => {
     default_routing_strategy: c.env.DEFAULT_ROUTING_STRATEGY ?? 'thrifty',
     default_compression_profile: c.env.DEFAULT_COMPRESSION_PROFILE ?? 'balanced',
     auto_sanitize_output: true,
+    inbound_dlp_mode: c.env.DEFAULT_INBOUND_DLP_MODE ?? 'redact',
     require_api_key: false,
     zero_cost_lock: true,
   };
@@ -1088,6 +1091,7 @@ adminRouter.patch('/settings', async (c) => {
     default_routing_strategy?: string;
     default_compression_profile?: string;
     auto_sanitize_output?: boolean;
+    inbound_dlp_mode?: string;
     require_api_key?: boolean;
   };
 
@@ -1135,6 +1139,20 @@ adminRouter.patch('/settings', async (c) => {
       key: 'auto_sanitize_output',
       val: body.auto_sanitize_output,
       desc: 'Automatically redact secret keys and PII from gateway responses',
+    });
+  }
+
+  if (body.inbound_dlp_mode !== undefined) {
+    if (!DLP_MODES.includes(body.inbound_dlp_mode as (typeof DLP_MODES)[number])) {
+      return c.json(
+        { ok: false, error: `Invalid inbound DLP mode: ${body.inbound_dlp_mode}` },
+        400
+      );
+    }
+    upserts.push({
+      key: 'inbound_dlp_mode',
+      val: body.inbound_dlp_mode,
+      desc: 'Inbound request DLP protection mode (off, redact, block)',
     });
   }
 

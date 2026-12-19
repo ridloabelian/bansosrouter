@@ -4,6 +4,7 @@ import {
   type D1Database,
   type FlareRouteEnv,
   type CompressionLayer,
+  type DlpMode,
 } from '../types/env';
 import type { ApiKeyRow, DomainBudgetRow, ComboRow, ModelAliasRow, SettingRow } from '../db/schema';
 import type { CanonicalRequest, CanonicalResponse } from '../sse/translators/types';
@@ -31,6 +32,11 @@ import {
 import { findModelSpec, MODEL_CATALOG } from '../lib/catalogs';
 import { sha256Hex, decryptCredentials } from '../lib/crypto';
 import { dispatchWebhookEvent } from '../lib/webhooks';
+import {
+  normalizeDlpMode,
+  resolveEffectiveDlpMode,
+  sanitizeCanonicalRequest,
+} from '../lib/sanitizer';
 
 export const gatewayRouter = new Hono<{ Bindings: FlareRouteEnv }>();
 
@@ -47,12 +53,13 @@ async function loadGatewaySettingsDefaults(d1: D1Database): Promise<{
   defaultStrategy?: string;
   defaultCompression?: string;
   autoSanitize?: boolean;
+  inboundDlpMode?: DlpMode;
 }> {
   try {
     const rows = await d1
       .prepare(
         `SELECT key, value_json AS valueJson FROM settings
-         WHERE key IN ('default_routing_strategy', 'default_compression_profile', 'auto_sanitize_output')`
+         WHERE key IN ('default_routing_strategy', 'default_compression_profile', 'auto_sanitize_output', 'inbound_dlp_mode')`
       )
       .all<Pick<SettingRow, 'key' | 'valueJson'>>();
 
@@ -60,6 +67,7 @@ async function loadGatewaySettingsDefaults(d1: D1Database): Promise<{
       defaultStrategy?: string;
       defaultCompression?: string;
       autoSanitize?: boolean;
+      inboundDlpMode?: DlpMode;
     } = {};
 
     for (const row of rows.results) {
@@ -71,6 +79,8 @@ async function loadGatewaySettingsDefaults(d1: D1Database): Promise<{
           out.defaultCompression = parsed;
         } else if (row.key === 'auto_sanitize_output' && typeof parsed === 'boolean') {
           out.autoSanitize = parsed;
+        } else if (row.key === 'inbound_dlp_mode' && typeof parsed === 'string') {
+          out.inboundDlpMode = normalizeDlpMode(parsed, 'redact');
         }
       } catch {
         // ignore invalid JSON setting
@@ -255,14 +265,50 @@ async function handleUnifiedInference(
   const apiKey = auth.apiKey;
   const settingsDefaults = await loadGatewaySettingsDefaults(c.env.DB);
 
+  // 1b. Inbound Request DLP Guard (scan/redact/block secrets before routing, caching, or upstream egress)
+  const serverDlpMode =
+    settingsDefaults.inboundDlpMode ??
+    normalizeDlpMode(c.env.DEFAULT_INBOUND_DLP_MODE, 'redact');
+  const effectiveDlpMode = resolveEffectiveDlpMode(
+    serverDlpMode,
+    c.req.header('x-bansosrouter-dlp')
+  );
+  const dlpResult = sanitizeCanonicalRequest(canonicalReq, effectiveDlpMode);
+  const dlpHeaders: Record<string, string> = {
+    'X-BansosRouter-DLP-Mode': dlpResult.mode,
+    'X-BansosRouter-DLP-Action': dlpResult.action,
+    'X-BansosRouter-DLP-Hits': String(dlpResult.totalHits),
+  };
+
+  if (dlpResult.blocked) {
+    return c.json(
+      {
+        error: {
+          message:
+            'Request blocked by BansosRouter Inbound DLP: sensitive credentials detected in payload.',
+          type: 'bansosrouter_dlp_blocked',
+          code: 'DLP_SECRET_DETECTED',
+          patterns: dlpResult.hits.map((h) => h.pattern),
+          hitCount: dlpResult.totalHits,
+        },
+      },
+      422,
+      {
+        ...BANSOS_ZERO_COST_HEADERS,
+        ...dlpHeaders,
+      }
+    );
+  }
+  const safeCanonicalReq = dlpResult.request;
+
   // 2. Resolve route (19 Routing Strategies + Virtual Bansos/Auto Combos + 3-Layer Resilience)
   const rawTokensEstimate = estimateRequestTokens(
-    canonicalReq.messages,
-    canonicalReq.systemPrompt
+    safeCanonicalReq.messages,
+    safeCanonicalReq.systemPrompt
   );
   const prefixInput = [
-    canonicalReq.systemPrompt ?? '',
-    canonicalReq.messages[0]?.content ?? '',
+    safeCanonicalReq.systemPrompt ?? '',
+    safeCanonicalReq.messages[0]?.content ?? '',
   ].join('\n');
 
   const keyPreferredStrategy =
@@ -326,7 +372,7 @@ async function handleUnifiedInference(
 
   const { request: compressedReq, stats: compressionStats } =
     await runTokenCompressionPipeline(
-      canonicalReq,
+      safeCanonicalReq,
       c.env.FLAREROUTE_KV,
       effectiveCompressionProfile,
       customLayers
@@ -376,6 +422,7 @@ async function handleUnifiedInference(
         'X-BansosRouter-Tokens-Saved': String(compressionStats.tokensSaved),
         'X-BansosRouter-Compression-Layers': compressionStats.layersApplied.join(','),
         'X-BansosRouter-Cache': 'HIT',
+        ...dlpHeaders,
         'X-FlareRoute-Provider': route.primary.provider,
         'X-FlareRoute-Model': route.primary.model,
         'X-FlareRoute-Strategy': route.strategyUsed,
@@ -510,6 +557,7 @@ async function handleUnifiedInference(
         'X-BansosRouter-Tokens-Saved': String(compressionStats.tokensSaved),
         'X-BansosRouter-Compression-Layers': compressionStats.layersApplied.join(','),
         'X-BansosRouter-Cache': 'MISS',
+        ...dlpHeaders,
         'X-FlareRoute-Provider': candidate.provider,
         'X-FlareRoute-Model': candidate.model,
         'X-FlareRoute-Strategy': route.strategyUsed,

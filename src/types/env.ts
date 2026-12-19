@@ -107,6 +107,7 @@ export interface FlareRouteEnv {
   FLAREROUTE_VERSION?: string;
   DEFAULT_ROUTING_STRATEGY?: string;
   DEFAULT_COMPRESSION_PROFILE?: string;
+  DEFAULT_INBOUND_DLP_MODE?: string;
 }
 
 /**
@@ -187,6 +188,10 @@ export const COMPRESSION_PROFILES = [
 ] as const;
 
 export type CompressionProfile = (typeof COMPRESSION_PROFILES)[number];
+
+export const DLP_MODES = ['off', 'redact', 'block'] as const;
+
+export type DlpMode = (typeof DLP_MODES)[number];
 
 /**
  * Decrypted Provider Credentials stored inside `encrypted_credentials` column
