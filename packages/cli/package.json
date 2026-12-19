@@ -1,0 +1,21 @@
+{
+  "name": "bansosrouter-cli",
+  "version": "0.1.0",
+  "description": "Zero-dependency CLI configurator and doctor for BansosRouter Cloudflare Edge AI Gateway",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "bansosrouter": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --banner:js=\"#!/usr/bin/env node\" --outfile=dist/cli.js",
+    "typecheck": "tsc --noEmit"
+  }
+}
